@@ -1123,3 +1123,52 @@ export const lojistaBatchInsertProductsServerFn = createServerFn({ method: 'POST
     if (error) return { success: false, error: error.message };
     return { success: true };
   });
+
+function sanitizePublicStoreRow(row: Record<string, any> | null) {
+  if (!row) return null;
+  return {
+    id: row['id'],
+    slug: row['slug'],
+    nome_loja: row['nome_loja'],
+    subtitulo: row['subtitulo'],
+    cor_primaria: row['cor_primaria'],
+    cor_destaque: row['cor_destaque'],
+    logo_url: row['logo_url'],
+    hero_mascote_url: row['hero_mascote_url'],
+    banner_url: row['banner_url'],
+    whatsapp_vip_url: row['whatsapp_vip_url'],
+    instagram_url: row['instagram_url'],
+    plano: row['plano'],
+    status_assinatura: row['status_assinatura'],
+    vencimento_em: row['vencimento_em'],
+    dominio_customizado: row['dominio_customizado'],
+    whatsapp_contato: row['whatsapp_contato'],
+    created_at: row['created_at'],
+  };
+}
+
+/**
+ * Leitura pública segura de vitrine por slug ou domínio customizado (não expõe credenciais sensíveis)
+ */
+export const fetchPublicStoreServerFn = createServerFn({ method: 'POST' })
+  .validator((d: { slug?: string; domain?: string }) => d)
+  .handler(async (ctx) => {
+    const supabaseAdmin = getSupabaseAdmin();
+    const cleanSlug = ctx.data?.slug?.trim().toLowerCase();
+    const cleanDomain = ctx.data?.domain?.trim().toLowerCase();
+
+    let query = supabaseAdmin.from('lojas_afiliados').select('*');
+    if (cleanSlug) {
+      query = query.eq('slug', cleanSlug);
+    } else if (cleanDomain) {
+      query = query.eq('dominio_customizado', cleanDomain);
+    } else {
+      return { success: false, store: null };
+    }
+
+    const { data, error } = await query.maybeSingle();
+    if (error || !data) {
+      return { success: false, store: null, error: error?.message };
+    }
+    return { success: true, store: sanitizePublicStoreRow(data) };
+  });

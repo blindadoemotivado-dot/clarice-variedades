@@ -3,6 +3,7 @@ import { getAdminAuthToken } from '@/lib/adminSession';
 import {
   adminListAllStoresServerFn,
   createStoreServerFn,
+  fetchPublicStoreServerFn,
   lojistaUpdateStoreBrandingServerFn,
 } from './superAdminServerFn';
 import {
@@ -28,7 +29,34 @@ function getLocalStores(): LojaAfiliado[] {
 }
 
 export const PUBLIC_STORE_COLUMNS =
-  'id, slug, nome_loja, subtitulo, cor_primaria, cor_destaque, logo_url, hero_mascote_url, banner_url, whatsapp_vip_url, instagram_url, plano, status_assinatura, vencimento_em, dominio_customizado, whatsapp_contato, created_at';
+  'id, slug, nome_loja, subtitulo, cor_primaria, cor_destaque, logo_url, hero_mascote_url, whatsapp_vip_url, instagram_url, plano, status_assinatura, vencimento_em, dominio_customizado, whatsapp_contato, created_at';
+
+function buildIsolatedFallbackStore(slug: string): LojaAfiliado {
+  if (slug === 'clarice') return DEFAULT_CLARICE_STORE;
+  const formattedName =
+    slug === 'loja-demo'
+      ? 'Achadinhos Demo FCIA'
+      : slug
+          .split('-')
+          .filter(Boolean)
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(' ');
+  return {
+    id: `tenant-${slug}`,
+    slug,
+    nomeLoja: formattedName || slug,
+    subtitulo: '',
+    corPrimaria: '#0F172A',
+    corDestaque: '#FFE600',
+    logoUrl: undefined,
+    heroMascoteUrl: undefined,
+    bannerUrl: undefined,
+    whatsappVipUrl: '',
+    instagramUrl: '',
+    plano: 'start',
+    statusAssinatura: 'ativo',
+  };
+}
 
 function saveLocalStores(stores: LojaAfiliado[]) {
   if (typeof window === 'undefined') return;
@@ -97,34 +125,48 @@ export function mapRowToStore(row: any): LojaAfiliado {
 }
 
 export async function fetchStoreBySlug(slug: string = 'clarice'): Promise<LojaAfiliado> {
+  const cleanSlug = (slug || 'clarice').trim().toLowerCase();
   const localStores = getLocalStores();
-  const matchedLocal = localStores.find((s) => s.slug === slug);
+  const matchedLocal = localStores.find((s) => s.slug === cleanSlug);
 
   if (!isSupabaseConfigured) {
-    return matchedLocal || DEFAULT_CLARICE_STORE;
+    return matchedLocal || buildIsolatedFallbackStore(cleanSlug);
   }
 
+  // 1. Tenta via Server Function pública segura (funciona independente de v_lojas_publicas ou RLS)
   try {
-    const { data, error } = await supabase
-      .from('v_lojas_publicas')
-      .select(PUBLIC_STORE_COLUMNS)
-      .eq('slug', slug)
-      .maybeSingle();
-
-    if (!error && data) {
-      const store = mapRowToStore(data);
-      const updated = localStores.map((s) => (s.slug === slug ? store : s));
-      if (!localStores.some((s) => s.slug === slug)) {
-        updated.push(store);
-      }
+    const srvRes = await fetchPublicStoreServerFn({ data: { slug: cleanSlug } });
+    if (srvRes?.success && srvRes.store) {
+      const store = mapRowToStore(srvRes.store);
+      const updated = [...localStores.filter((s) => s.slug !== cleanSlug), store];
       saveLocalStores(updated);
       return store;
     }
-  } catch (err) {
-    console.warn('[tenantService] Aviso ao buscar loja no Supabase, usando cache local:', err);
+  } catch {
+    // fallback para consulta direta ao Supabase
   }
 
-  return matchedLocal || DEFAULT_CLARICE_STORE;
+  // 2. Fallback para v_lojas_publicas ou lojas_afiliados com colunas públicas
+  for (const table of ['v_lojas_publicas', 'lojas_afiliados'] as const) {
+    try {
+      const { data, error } = await supabase
+        .from(table)
+        .select(PUBLIC_STORE_COLUMNS)
+        .eq('slug', cleanSlug)
+        .maybeSingle();
+
+      if (!error && data) {
+        const store = mapRowToStore(data);
+        const updated = [...localStores.filter((s) => s.slug !== cleanSlug), store];
+        saveLocalStores(updated);
+        return store;
+      }
+    } catch (err) {
+      console.warn(`[tenantService] Aviso ao buscar loja (${table}):`, err);
+    }
+  }
+
+  return matchedLocal || buildIsolatedFallbackStore(cleanSlug);
 }
 
 export async function fetchStoreByDomain(domain: string): Promise<LojaAfiliado | null> {
@@ -139,19 +181,32 @@ export async function fetchStoreByDomain(domain: string): Promise<LojaAfiliado |
   if (!isSupabaseConfigured) return null;
 
   try {
-    const { data, error } = await supabase
-      .from('v_lojas_publicas')
-      .select(PUBLIC_STORE_COLUMNS)
-      .eq('dominio_customizado', cleanDomain)
-      .maybeSingle();
-
-    if (!error && data) {
-      const store = mapRowToStore(data);
+    const srvRes = await fetchPublicStoreServerFn({ data: { domain: cleanDomain } });
+    if (srvRes?.success && srvRes.store) {
+      const store = mapRowToStore(srvRes.store);
       saveLocalStores([...localStores.filter((s) => s.slug !== store.slug), store]);
       return store;
     }
-  } catch (err) {
-    console.warn('[tenantService] Erro ao buscar por domínio customizado:', err);
+  } catch {
+    // fallback para consulta direta
+  }
+
+  for (const table of ['v_lojas_publicas', 'lojas_afiliados'] as const) {
+    try {
+      const { data, error } = await supabase
+        .from(table)
+        .select(PUBLIC_STORE_COLUMNS)
+        .eq('dominio_customizado', cleanDomain)
+        .maybeSingle();
+
+      if (!error && data) {
+        const store = mapRowToStore(data);
+        saveLocalStores([...localStores.filter((s) => s.slug !== store.slug), store]);
+        return store;
+      }
+    } catch (err) {
+      console.warn(`[tenantService] Erro ao buscar por domínio customizado (${table}):`, err);
+    }
   }
 
   return null;
@@ -491,17 +546,22 @@ export async function checkSlugAvailable(slug: string): Promise<boolean> {
 
   if (!isSupabaseConfigured) return true;
 
-  const { data, error } = await supabase
-    .from('v_lojas_publicas')
-    .select('slug')
-    .eq('slug', clean)
-    .maybeSingle();
+  for (const table of ['v_lojas_publicas', 'lojas_afiliados'] as const) {
+    const { data, error } = await supabase
+      .from(table)
+      .select('slug')
+      .eq('slug', clean)
+      .maybeSingle();
 
-  if (error) {
-    throw new Error(`Erro ao verificar disponibilidade do endereço: ${error.message}`);
+    if (!error) {
+      return !data;
+    }
+    if (table === 'lojas_afiliados') {
+      throw new Error(`Erro ao verificar disponibilidade do endereço: ${error.message}`);
+    }
   }
 
-  return !data;
+  return true;
 }
 
 export async function approveStore(idOrSlug: string): Promise<boolean> {

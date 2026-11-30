@@ -55,12 +55,19 @@ export function useTenant(preferredSlug?: string) {
           return await fetchStoreBySlug(targetSlug);
         } catch {
           return {
-            ...DEFAULT_CLARICE_STORE,
             id: `tenant-${targetSlug}`,
             slug: targetSlug,
             nomeLoja: targetSlug === 'loja-demo' ? 'Achadinhos Demo FCIA' : targetSlug,
+            subtitulo: '',
+            corPrimaria: '#0F172A',
+            corDestaque: '#FFE600',
             logoUrl: undefined,
             heroMascoteUrl: undefined,
+            bannerUrl: undefined,
+            whatsappVipUrl: '',
+            instagramUrl: '',
+            plano: 'start',
+            statusAssinatura: 'ativo',
           };
         }
       }

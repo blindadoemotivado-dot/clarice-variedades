@@ -49,8 +49,14 @@ export function HeroBanner({
 
   const resolvedAvatar = (logoUrl && logoUrl.trim() !== '')
     ? logoUrl.trim()
-    : (isClarice ? '/brand/avatar-circular.png' : customBanner);
+    : (isClarice ? '/brand/avatar-circular.png' : '');
   const effectiveAccent = accentColor || '#FFE600';
+  const storeInitials = (storeName || 'L')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w.charAt(0).toUpperCase())
+    .join('') || 'L';
 
   const handleVipClick = () => {
     try {
@@ -131,17 +137,34 @@ export function HeroBanner({
         <div className="relative flex items-center justify-between gap-3">
           {/* Avatar / Logo da Loja à Esquerda */}
           <div className="relative shrink-0">
-            <img
-              src={resolvedAvatar || '/icons/icon-192x192.png'}
-              onError={(e) => {
-                e.currentTarget.onerror = null;
-                e.currentTarget.src = '/icons/icon-192x192.png';
-              }}
-              alt={storeName}
-              width={52}
-              height={52}
-              className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl object-cover ring-2 ring-yellow-400/50 shadow-sm bg-slate-900 shrink-0"
-            />
+            {resolvedAvatar ? (
+              <img
+                src={resolvedAvatar}
+                onError={(e) => {
+                  e.currentTarget.onerror = null;
+                  if (isClarice) {
+                    e.currentTarget.src = '/icons/icon-192x192.png';
+                  } else {
+                    e.currentTarget.style.display = 'none';
+                  }
+                }}
+                alt={storeName}
+                width={52}
+                height={52}
+                className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl object-cover ring-2 ring-yellow-400/50 shadow-sm bg-slate-900 shrink-0"
+              />
+            ) : (
+              <div
+                aria-label={storeName}
+                className="flex h-12 w-12 sm:h-14 sm:w-14 items-center justify-center rounded-2xl font-black text-base sm:text-lg text-slate-950 ring-2 shadow-sm shrink-0"
+                style={{
+                  backgroundColor: effectiveAccent,
+                  borderColor: effectiveAccent,
+                }}
+              >
+                {storeInitials}
+              </div>
+            )}
           </div>
 
           {/* Título Curto e Subtítulo Central */}
