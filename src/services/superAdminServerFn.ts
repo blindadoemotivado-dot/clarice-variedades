@@ -1126,6 +1126,14 @@ export const lojistaBatchInsertProductsServerFn = createServerFn({ method: 'POST
 
 function sanitizePublicStoreRow(row: Record<string, any> | null) {
   if (!row) return null;
+  const rawSecret = typeof row['shopee_secret'] === 'string' ? row['shopee_secret'] : '';
+  let mlTag = row['ml_affiliate_tag'] || '';
+  let mlTool = row['ml_matt_tool'] || '';
+  if (!mlTool && rawSecret.includes('|')) {
+    const [t, tool] = rawSecret.split('|');
+    if (!mlTag && t) mlTag = t.trim();
+    if (tool) mlTool = tool.trim();
+  }
   return {
     id: row['id'],
     slug: row['slug'],
@@ -1138,6 +1146,8 @@ function sanitizePublicStoreRow(row: Record<string, any> | null) {
     banner_url: row['banner_url'],
     whatsapp_vip_url: row['whatsapp_vip_url'],
     instagram_url: row['instagram_url'],
+    ml_affiliate_tag: mlTag || undefined,
+    ml_matt_tool: mlTool || undefined,
     plano: row['plano'],
     status_assinatura: row['status_assinatura'],
     vencimento_em: row['vencimento_em'],

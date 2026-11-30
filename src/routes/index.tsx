@@ -29,6 +29,7 @@ import { openVipGroup, useStoreSettings } from '@/lib/store-settings';
 import { askClariceAi } from '@/services/clariceAiService';
 import { useCatalog } from '@/hooks/use-catalog';
 import { applyStoreAffiliateTracking } from '@/utils/affiliateUrl';
+import { normalizeAffiliateProductUrl } from '@/utils/affiliateLinkNormalizer';
 import { useTenant } from '@/hooks/use-tenant';
 import { fetchStoreBySlug } from '@/services/tenantService';
 import { filterProducts, deduplicateProducts, type CategoryFilter, type SortKey, type MarketplaceFilter } from '@/lib/catalog';
@@ -315,9 +316,15 @@ export function Storefront() {
   const trackedProducts = useMemo(() => {
     if (!c.products || c.products.length === 0) return [];
     const mapped = c.products.map((p) => {
-      const tracking = applyStoreAffiliateTracking(p.affiliateUrl, store);
-      return tracking.tracked && tracking.finalUrl !== p.affiliateUrl
-        ? { ...p, affiliateUrl: tracking.finalUrl }
+      const normalized = normalizeAffiliateProductUrl(p.affiliateUrl, {
+        matt_word: store.mlAffiliateTag,
+        matt_tool: store.mlMattTool,
+      });
+      const baseUrl = normalized.url || p.affiliateUrl;
+      const tracking = applyStoreAffiliateTracking(baseUrl, store);
+      const finalUrl = tracking.tracked ? tracking.finalUrl : baseUrl;
+      return finalUrl !== p.affiliateUrl
+        ? { ...p, affiliateUrl: finalUrl }
         : p;
     });
     return deduplicateProducts(mapped);

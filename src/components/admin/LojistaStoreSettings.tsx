@@ -18,6 +18,7 @@ import type { PlanPermissions } from '@/config/planPermissions';
 import { uploadStoreImage } from '@/services/storageService';
 import { updateStoreBranding } from '@/services/tenantService';
 import { resolveMlAffiliateLinkServerFn } from '@/services/mlAffiliateServerFn';
+import { extractMlAffiliateParams } from '@/utils/affiliateLinkNormalizer';
 import { PlanGate } from './PlanGate';
 
 export interface LojistaStoreSettingsProps {
@@ -216,6 +217,20 @@ export function LojistaStoreSettings({
       toast.error('Cole um link de afiliado do Mercado Livre para extrair.');
       return;
     }
+
+    const direct = extractMlAffiliateParams(urlToTest);
+    if (direct.matt_word) {
+      setStoreMlAffiliateTag(direct.matt_word);
+      if (direct.matt_tool) setStoreMlMattTool(direct.matt_tool);
+      setExtractUrlInput('');
+      toast.success(
+        direct.matt_tool
+          ? `ML Extraído com Sucesso! Tag: ${direct.matt_word} • Tool: ${direct.matt_tool}`
+          : `Tag ML Extraída com Sucesso: ${direct.matt_word}`
+      );
+      return;
+    }
+
     setIsExtractingMl(true);
     try {
       const res = await resolveMlAffiliateLinkServerFn({ data: { url: urlToTest } });
@@ -635,7 +650,7 @@ export function LojistaStoreSettings({
           <div className="rounded-xl border border-dashed border-amber-500/40 bg-amber-500/5 p-3.5 space-y-2">
             <div className="flex items-center justify-between">
               <label className="block text-xs font-bold text-amber-300">
-                🔗 Extrair Código ML Automático (cole 1 link de afiliado)
+                Colar 1 link de afiliado do Mercado Livre para preencher sua tag automaticamente
               </label>
               {storeMlAffiliateTag && storeMlMattTool ? (
                 <span className="text-[10px] font-bold text-emerald-400">

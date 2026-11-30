@@ -108,6 +108,7 @@ import {
 } from '@/services/superAdminServerFn';
 import { getAdminAuthToken, setAdminAuthToken } from '@/lib/adminSession';
 import { applyStoreAffiliateTracking } from '@/utils/affiliateUrl';
+import { normalizeAffiliateProductUrl } from '@/utils/affiliateLinkNormalizer';
 import { cloneStarterCatalogToStore } from '@/services/starterCatalogService';
 import { resolveMlAffiliateLinkServerFn } from '@/services/mlAffiliateServerFn';
 import { extractProductMetadataServerFn } from '@/services/productMetadataServerFn';
@@ -940,14 +941,26 @@ export function AdminRoutePage() {
         ? productOriginalPrice.trim()
         : undefined);
 
-    // Injeta automaticamente parâmetros de rastreamento permanente se configurado
-    const tracking = applyStoreAffiliateTracking(url, activeStore);
-    if (tracking.tracked && tracking.finalUrl !== url) {
-      url = tracking.finalUrl;
+    // Normaliza links do PC (limpa ruído de campanha e injeta matt_word/matt_tool da loja ativa)
+    const normalized = normalizeAffiliateProductUrl(url, {
+      matt_word: activeStore?.mlAffiliateTag,
+      matt_tool: activeStore?.mlMattTool,
+    });
+    if (normalized.url && normalized.url !== url) {
+      url = normalized.url;
       setProductAffiliateUrl(url);
-      toast.success(
-        `Rastreamento permanente aplicado (${tracking.network === 'ml' ? 'Mercado Livre' : 'Shopee'})!`
-      );
+      if (normalized.status === 'auto_converted_pc') {
+        toast.success('✨ Link comum do PC convertido automaticamente com sua tag de afiliado!');
+      }
+    } else {
+      const tracking = applyStoreAffiliateTracking(url, activeStore);
+      if (tracking.tracked && tracking.finalUrl !== url) {
+        url = tracking.finalUrl;
+        setProductAffiliateUrl(url);
+        toast.success(
+          `Rastreamento permanente aplicado (${tracking.network === 'ml' ? 'Mercado Livre' : 'Shopee'})!`
+        );
+      }
     }
 
     setIsFetchingOg(true);
@@ -1141,9 +1154,16 @@ export function AdminRoutePage() {
       return;
     }
 
-    // Aplica injeção de rastreamento permanente de afiliado
-    const tracking = applyStoreAffiliateTracking(productAffiliateUrl.trim(), targetStore);
-    const finalAffiliateUrl = tracking.finalUrl || productAffiliateUrl.trim();
+    // Normaliza link do PC e aplica rastreamento permanente de afiliado
+    const normalizedSave = normalizeAffiliateProductUrl(productAffiliateUrl.trim(), {
+      matt_word: targetStore.mlAffiliateTag,
+      matt_tool: targetStore.mlMattTool,
+    });
+    const tracking = applyStoreAffiliateTracking(
+      normalizedSave.url || productAffiliateUrl.trim(),
+      targetStore
+    );
+    const finalAffiliateUrl = tracking.finalUrl || normalizedSave.url || productAffiliateUrl.trim();
 
     // Trava de limite de produtos para plano do lojista
     if (userRole === 'lojista' && !editingProductId) {
@@ -2054,6 +2074,43 @@ export function AdminRoutePage() {
                           }
                           className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none focus:ring-2 focus:ring-[#FFE600]"
                         />
+
+                        {/* Selo de Status do Link (PC / Afiliado) */}
+                        {productAffiliateUrl.trim().startsWith('http') && (() => {
+                          const linkInfo = normalizeAffiliateProductUrl(productAffiliateUrl.trim(), {
+                            matt_word: activeStore?.mlAffiliateTag,
+                            matt_tool: activeStore?.mlMattTool,
+                          });
+                          if (linkInfo.status === 'short_affiliate' || linkInfo.status === 'tagged_affiliate') {
+                            return (
+                              <p className="mt-1.5 text-[11px] font-semibold text-emerald-400">
+                                ✅ Link de afiliado válido detectado
+                              </p>
+                            );
+                          }
+                          if (linkInfo.status === 'auto_converted_pc') {
+                            return (
+                              <p className="mt-1.5 text-[11px] font-semibold text-cyan-300">
+                                ✨ Link comum do PC convertido automaticamente com sua tag de afiliado
+                              </p>
+                            );
+                          }
+                          if (linkInfo.status === 'untagged_warning') {
+                            return (
+                              <p className="mt-1.5 text-[11px] font-semibold text-amber-300">
+                                ⚠️ Link comum sem tag — configure sua tag do Mercado Livre uma única vez em Configurações da Loja para ganhar comissão nos links do PC
+                              </p>
+                            );
+                          }
+                          if (linkInfo.status === 'shopee_pc_clean') {
+                            return (
+                              <p className="mt-1.5 text-[11px] font-semibold text-sky-300">
+                                ℹ️ Link da Shopee limpo — para comissão garantida na Shopee, prefira o link curto shope.ee gerado no painel de afiliados
+                              </p>
+                            );
+                          }
+                          return null;
+                        })()}
 
                         {/* Botão/Link Discreto: Abrir link para conferir produto real */}
                         {productAffiliateUrl.trim().startsWith('http') && (

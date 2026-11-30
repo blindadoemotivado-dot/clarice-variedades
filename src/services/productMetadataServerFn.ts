@@ -2,6 +2,7 @@ import { createServerFn } from '@tanstack/react-start';
 import { createClient } from '@supabase/supabase-js';
 import * as shopeeOpenApi from './shopeeOpenApi';
 import { normalizePrice } from '@/utils/shopeeSharedText';
+import { normalizeAffiliateProductUrl } from '@/utils/affiliateLinkNormalizer';
 
 export interface ExtractProductMetadataResult {
   success: boolean;
@@ -217,8 +218,12 @@ export async function extractProductMetadata(
 
     // 3. Fetch inicial inteligente:
     // Para Shopee, mantém currentUrl (s.shopee.com.br com WhatsApp UA entrega HTML SSR com título e foto).
-    // Para ML, usa resolvedUrl quando disponível.
-    const targetFetchUrl = isShopee ? currentUrl : (resolvedUrl || currentUrl);
+    // Para ML longo do PC, remove parâmetros de campanha/ruído e fragmento #... antes do fetch OpenGraph.
+    let targetFetchUrl = isShopee ? currentUrl : (resolvedUrl || currentUrl);
+    if (!isShopee && !targetFetchUrl.includes('meli.la') && !targetFetchUrl.includes('/sec/')) {
+      const cleaned = normalizeAffiliateProductUrl(targetFetchUrl);
+      if (cleaned.url) targetFetchUrl = cleaned.url;
+    }
     const primaryUa = isMeliLa
       ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
       : 'WhatsApp/2.23.20.76 I';
