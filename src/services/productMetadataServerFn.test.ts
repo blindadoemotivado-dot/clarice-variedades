@@ -4,6 +4,7 @@ import {
   decodeHtmlEntities,
   clearMercadoLibreTokenCacheForTests,
 } from './productMetadataServerFn';
+import { normalizeAffiliateProductUrl } from '@/utils/affiliateLinkNormalizer';
 import * as shopeeOpenApi from './shopeeOpenApi';
 
 afterEach(() => {
@@ -241,6 +242,47 @@ describe('extractProductMetadata', () => {
     expect(res.title).toBe('Smartphone Motorola Edge 70 Fusion 5g Fifa World Cup Collection');
     expect(res.title).not.toBe('Mercado Livre');
     expect(res.partial).toBe(true);
+    fetchSpy.mockRestore();
+  });
+
+  it('extracts full OpenGraph from PC long URL /p/MLB67444410?wid=MLB6676374114 via produto.mercadolivre.com.br/MLB-6676374114 and converts affiliate tag', async () => {
+    let fetchedProductUrl = '';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === 'https://produto.mercadolivre.com.br/MLB-6676374114') {
+        fetchedProductUrl = url;
+        return new Response(
+          `<html><head>
+            <meta property="og:title" content="Kit 20 Cuecas Boxer Algodão Sem Costura - R$ 89,90" />
+            <meta property="og:image" content="https://http2.mlstatic.com/D_NQ_NP_6676374114-O.jpg" />
+            <meta property="product:price:amount" content="89.90" />
+          </head><body></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } }
+        );
+      }
+      return new Response('', { status: 403 });
+    });
+
+    const pcUrl =
+      'https://www.mercadolivre.com.br/kit-20-cuecas-boxer/p/MLB67444410?polycard_client=recommendations&wid=MLB6676374114#polycard';
+
+    const res = await extractProductMetadata(pcUrl);
+    expect(fetchedProductUrl).toBe('https://produto.mercadolivre.com.br/MLB-6676374114');
+    expect(res.success).toBe(true);
+    expect(res.title).toBe('Kit 20 Cuecas Boxer Algodão Sem Costura');
+    expect(res.currentPrice).toBe('89,90');
+    expect(res.imageUrl).toBe('https://http2.mlstatic.com/D_NQ_NP_6676374114-O.jpg');
+    expect(res.partial).toBe(false);
+
+    const converted = normalizeAffiliateProductUrl(pcUrl, {
+      matt_word: 'zizicabral',
+      matt_tool: '98630931',
+    });
+    expect(converted.status).toBe('auto_converted_pc');
+    expect(converted.url).toContain('/p/MLB67444410');
+    expect(converted.url).toContain('wid=MLB6676374114');
+    expect(converted.url).toContain('matt_word=zizicabral');
+    expect(converted.url).toContain('matt_tool=98630931');
     fetchSpy.mockRestore();
   });
 });

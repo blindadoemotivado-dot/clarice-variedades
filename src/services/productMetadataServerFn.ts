@@ -227,15 +227,24 @@ export async function extractProductMetadata(
 
     // 3. Fetch inicial inteligente:
     // Para Shopee, mantém currentUrl (s.shopee.com.br com WhatsApp UA entrega HTML SSR com título e foto).
-    // Para ML longo do PC, remove parâmetros de campanha/ruído e fragmento #... antes do fetch OpenGraph.
-    let targetFetchUrl = isShopee ? currentUrl : (resolvedUrl || currentUrl);
-    if (!isShopee && !targetFetchUrl.includes('meli.la') && !targetFetchUrl.includes('/sec/')) {
+    // Para ML longo do PC com wid=MLB..., prioriza https://produto.mercadolivre.com.br/MLB-{wid} com WhatsApp UA
+    // pois páginas /p/MLB... ativam account-verification enquanto produto.mercadolivre.com.br entrega OpenGraph completo.
+    const widMatch = (resolvedUrl + ' ' + currentUrl).match(/[?&]wid=MLB-?(\d{6,14})/i);
+    const widUrl = widMatch?.[1]
+      ? `https://produto.mercadolivre.com.br/MLB-${widMatch[1]}`
+      : null;
+
+    let targetFetchUrl = isShopee ? currentUrl : (widUrl || resolvedUrl || currentUrl);
+    if (!isShopee && !widUrl && !targetFetchUrl.includes('meli.la') && !targetFetchUrl.includes('/sec/')) {
       const cleaned = normalizeAffiliateProductUrl(targetFetchUrl);
       if (cleaned.url) targetFetchUrl = cleaned.url;
     }
-    const primaryUa = isMeliLa
-      ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-      : 'WhatsApp/2.23.20.76 I';
+
+    const primaryUa = widUrl
+      ? 'WhatsApp/2.23.20.0'
+      : isMeliLa
+        ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+        : 'WhatsApp/2.23.20.76 I';
 
     try {
       const fetchHeaders: Record<string, string> = {

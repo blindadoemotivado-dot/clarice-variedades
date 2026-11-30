@@ -1025,6 +1025,24 @@ export const lojistaSaveProductServerFn = createServerFn({ method: 'POST' })
     const session = await requireLojistaOrAdminAuth(authToken, cleanSlug);
     const supabaseAdmin = getSupabaseAdmin();
 
+    // Validação estrita no servidor antes de gravar
+    const rawTitle = String(payload?.title || '').trim();
+    if (!rawTitle || /^mercado\s*liv[re]e$/i.test(rawTitle)) {
+      return { success: false, error: 'Título do produto inválido ou genérico.' };
+    }
+    if (!(Number(payload?.current_price) > 0)) {
+      return { success: false, error: 'Preço do produto deve ser maior que zero.' };
+    }
+    if (!String(payload?.image_url || '').trim()) {
+      return { success: false, error: 'URL da imagem do produto é obrigatória.' };
+    }
+    if (!String(payload?.affiliate_url || '').trim()) {
+      return { success: false, error: 'Link de afiliado do produto é obrigatório.' };
+    }
+    if (!String(payload?.mlb_id || '').trim()) {
+      payload.mlb_id = `MLB-${Date.now()}`;
+    }
+
     // Valida limite de 50 produtos para plano Start na criação
     if (!editingProductId && session.role !== 'super_admin') {
       const { data: storeRow } = await supabaseAdmin
@@ -1069,7 +1087,10 @@ export const lojistaSaveProductServerFn = createServerFn({ method: 'POST' })
       .select('*')
       .single();
 
-    if (error || !inserted?.id) return { success: false, error: error?.message || 'Falha ao inserir produto no banco.' };
+    if (error || !inserted?.id) {
+      const errDetail = [error?.message, error?.details].filter(Boolean).join(' — ');
+      return { success: false, error: errDetail || 'Falha ao inserir produto no banco.' };
+    }
     return { success: true, id: inserted.id, product: inserted };
   });
 

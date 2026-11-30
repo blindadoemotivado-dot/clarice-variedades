@@ -1006,21 +1006,22 @@ export function AdminRoutePage() {
             ? res.currentPrice
             : existingCurrentPrice;
 
-        if (res.partial && !effectivePrice) {
+        const effectiveImage = (res.imageUrl || productImageUrl).trim();
+        const isMissingRequired = res.partial || !effectivePrice || !effectiveImage;
+
+        if (isMissingRequired) {
+          const missingFields: string[] = [];
+          if (!effectivePrice) missingFields.push('preço');
+          if (!effectiveImage) missingFields.push('imagem');
           const warnMsg =
-            res.marketplace === 'shopee'
-              ? (res.warning ||
-                'ℹ️ Preenchimento rápido: confira o título/imagem e informe o preço abaixo. Seu link de afiliado já está pronto para salvar.')
-              : 'ℹ️ Preenchimento rápido: confira ou complete título, preço e imagem abaixo. Seu link de afiliado já está pronto para salvar.';
+            missingFields.length > 0
+              ? `⚠️ Extração parcial: preencha manualmente ${missingFields.join(' e ')} abaixo antes de publicar.`
+              : (res.warning || '⚠️ Extração parcial: confira os campos abaixo antes de publicar.');
           setExtractionWarning(warnMsg);
-          if (res.imageUrl) {
-            toast.info('Título e foto preenchidos! Informe o preço para salvar.');
-          } else {
-            toast.info('Link pronto! Complete título, preço e imagem abaixo.');
-          }
+          toast.warning(warnMsg);
           setTimeout(() => {
             const priceInput = document.getElementById('product-current-price-input');
-            if (priceInput) priceInput.focus();
+            if (priceInput && !effectivePrice) priceInput.focus();
           }, 150);
         } else {
           setExtractionWarning(null);
@@ -1131,8 +1132,9 @@ export function AdminRoutePage() {
       toast.error('Informe o preço atual do produto antes de publicar.');
       return;
     }
-    if (!productImageUrl.trim()) {
-      toast.error('Informe a URL da imagem ou envie uma foto do produto.');
+    const trimmedImage = productImageUrl.trim();
+    if (!trimmedImage || !/^(https?:\/\/|\/|data:image\/)/i.test(trimmedImage)) {
+      toast.error('Informe uma URL de imagem válida (http:// ou https://) ou envie uma foto do produto.');
       return;
     }
     const origPrice = parseFloat(productOriginalPrice.replace(',', '.')) || curPrice;
@@ -1247,12 +1249,12 @@ export function AdminRoutePage() {
             },
           });
 
-          if (!srvRes?.success) {
+          if (!srvRes?.success || !srvRes?.id) {
             toast.error(`Erro ao salvar no banco: ${srvRes?.error || 'Falha no servidor.'}`);
             return;
           }
 
-          if (!editingProductId && srvRes.id && srvRes.id !== newProduct.id) {
+          if (!editingProductId && srvRes.id !== newProduct.id) {
             savedProduct = { ...newProduct, id: srvRes.id };
           }
           await recordProductAuditServerFn({

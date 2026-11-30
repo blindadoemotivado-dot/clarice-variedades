@@ -4,7 +4,9 @@ const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' 
 export const formatBRL = (value: number): string => brl.format(value);
 
 export function extractMlbId(url: string): string | null {
-  const m = url.match(/MLB-?(\d{6,12})/i);
+  const widMatch = url.match(/[?&]wid=MLB-?(\d{6,14})/i);
+  if (widMatch?.[1]) return `MLB-${widMatch[1]}`;
+  const m = url.match(/MLB-?(\d{6,14})/i);
   return m ? `MLB-${m[1]}` : null;
 }
 
