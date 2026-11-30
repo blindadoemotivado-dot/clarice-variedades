@@ -2,14 +2,30 @@ import { useEffect, useState } from 'react';
 import { DEFAULT_CLARICE_STORE, type LojaAfiliado } from '@/types/tenant';
 import { resolvePublicStore } from '@/services/tenantService';
 
+export const MERCHANT_STORE_SLUG_KEY = 'fcia_merchant_store_slug';
+
+export function getSavedMerchantStoreSlug(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(MERCHANT_STORE_SLUG_KEY)?.trim().toLowerCase();
+    return raw || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function getExplicitUrlSlug(preferredSlug?: string): string | undefined {
+  const fromProp = preferredSlug?.trim().toLowerCase();
+  if (fromProp) return fromProp;
+  if (typeof window === 'undefined') return undefined;
+  const fromQuery = new URLSearchParams(window.location.search).get('loja')?.trim().toLowerCase();
+  return fromQuery || undefined;
+}
+
 export function useTenant(preferredSlug?: string) {
   const [notFound, setNotFound] = useState(false);
   const [store, setStore] = useState<LojaAfiliado>(() => {
-    const slug =
-      preferredSlug ||
-      (typeof window !== 'undefined'
-        ? new URLSearchParams(window.location.search).get('loja')?.trim().toLowerCase()
-        : undefined);
+    const slug = getExplicitUrlSlug(preferredSlug) || getSavedMerchantStoreSlug();
 
     if (slug && slug !== 'clarice') {
       return {
@@ -32,11 +48,7 @@ export function useTenant(preferredSlug?: string) {
   });
 
   const [loading, setLoading] = useState<boolean>(() => {
-    const slug =
-      preferredSlug ||
-      (typeof window !== 'undefined'
-        ? new URLSearchParams(window.location.search).get('loja')?.trim().toLowerCase()
-        : undefined);
+    const slug = getExplicitUrlSlug(preferredSlug) || getSavedMerchantStoreSlug();
     return Boolean(slug && slug !== 'clarice');
   });
 
@@ -44,12 +56,9 @@ export function useTenant(preferredSlug?: string) {
     let active = true;
 
     async function resolveTenant() {
-      // 1. Tentar resolver por parâmetro explícito ou ?loja=<slug>
-      const targetSlug =
-        preferredSlug ||
-        (typeof window !== 'undefined'
-          ? new URLSearchParams(window.location.search).get('loja')?.trim().toLowerCase()
-          : undefined);
+      // 1. Priorizar sempre parâmetro explícito ou ?loja=<slug>
+      // 2. Se não houver na URL, usar loja salva do lojista no dispositivo (PWA)
+      const targetSlug = getExplicitUrlSlug(preferredSlug) || getSavedMerchantStoreSlug();
 
       if (targetSlug) {
         return await resolvePublicStore({ slug: targetSlug });

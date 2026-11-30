@@ -30,7 +30,7 @@ import { askClariceAi } from '@/services/clariceAiService';
 import { useCatalog } from '@/hooks/use-catalog';
 import { applyStoreAffiliateTracking } from '@/utils/affiliateUrl';
 import { normalizeAffiliateProductUrl } from '@/utils/affiliateLinkNormalizer';
-import { useTenant } from '@/hooks/use-tenant';
+import { getSavedMerchantStoreSlug, useTenant } from '@/hooks/use-tenant';
 import { fetchStoreBySlug } from '@/services/tenantService';
 import { filterProducts, deduplicateProducts, type CategoryFilter, type SortKey, type MarketplaceFilter } from '@/lib/catalog';
 import { CATEGORIES } from '@/types/product';
@@ -246,8 +246,10 @@ function AiSearchPanel({
 }
 
 export function Storefront() {
+  const navigate = Route.useNavigate();
   const search = Route.useSearch();
   const searchSlug = search.loja?.toLowerCase();
+  const savedMerchantSlug = getSavedMerchantStoreSlug();
   const { store, isSuspended, notFound, loading: tenantLoading } = useTenant(searchSlug);
   const c = useCatalog(store.slug);
   const [settings] = useStoreSettings();
@@ -269,6 +271,15 @@ export function Storefront() {
     const timer = window.setTimeout(() => setLoading(false), 1000);
     return () => window.clearTimeout(timer);
   }, []);
+
+  // Ao abrir a raiz '/' sem ?loja= (ex.: ícone do PWA instalado), redireciona para a loja do lojista autenticado
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const urlLoja = new URLSearchParams(window.location.search).get('loja')?.trim().toLowerCase();
+    if (!searchSlug && !urlLoja && savedMerchantSlug) {
+      navigate({ to: '/', search: { loja: savedMerchantSlug }, replace: true });
+    }
+  }, [searchSlug, savedMerchantSlug, navigate]);
 
   // Sincroniza o título do documento com a loja parceira ativa
   useEffect(() => {
@@ -1076,13 +1087,23 @@ export function Storefront() {
 
         {/* Link Discreto para Painel da Loja */}
         <div className="mb-4">
-          <a
-            href="/admin"
-            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground/70 hover:text-foreground transition underline"
-          >
-            <Lock className="h-3 w-3" />
-            <span>Painel da Loja</span>
-          </a>
+          {savedMerchantSlug && store.slug === savedMerchantSlug ? (
+            <a
+              href="/admin"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-bold text-foreground shadow-xs hover:bg-muted transition"
+            >
+              <Lock className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Painel da Minha Loja</span>
+            </a>
+          ) : (
+            <a
+              href="/admin"
+              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground/70 hover:text-foreground transition underline"
+            >
+              <Lock className="h-3 w-3" />
+              <span>Painel da Loja</span>
+            </a>
+          )}
         </div>
 
         {/* Assinatura Oficial FCIA */}

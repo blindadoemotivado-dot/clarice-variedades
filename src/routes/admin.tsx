@@ -61,6 +61,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
 import { KnownErrorsKedbTab } from '@/components/admin/KnownErrorsKedbTab';
+import { MERCHANT_STORE_SLUG_KEY } from '@/hooks/use-tenant';
 import { useCatalog } from '@/hooks/use-catalog';
 import { CATEGORIES, type AffiliateProduct, type Marketplace } from '@/types/product';
 import { uploadStoreImage } from '@/services/storageService';
@@ -595,6 +596,7 @@ export function AdminRoutePage() {
             'clarice_lojista_session',
             JSON.stringify({ slug: store.slug, store, token: issuedToken, timestamp: Date.now() })
           );
+          localStorage.setItem(MERCHANT_STORE_SLUG_KEY, store.slug);
           localStorage.removeItem('clarice_admin_session');
         } catch {
           // ignore
@@ -620,6 +622,7 @@ export function AdminRoutePage() {
         sessionStorage.removeItem('clarice_admin_store_slug');
         localStorage.removeItem('clarice_admin_session');
         localStorage.removeItem('clarice_lojista_session');
+        localStorage.removeItem(MERCHANT_STORE_SLUG_KEY);
       } catch {
         // ignore
       }
@@ -1704,11 +1707,11 @@ export function AdminRoutePage() {
           <div className="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <a
-                href={userRole === 'lojista' && loggedStore ? `/?loja=${loggedStore.slug}` : '/'}
-                target={userRole === 'lojista' && loggedStore ? '_blank' : undefined}
-                rel={userRole === 'lojista' && loggedStore ? 'noreferrer' : undefined}
+                href={activeStore?.slug ? `/?loja=${encodeURIComponent(activeStore.slug)}` : '/'}
+                target={activeStore?.slug ? '_blank' : undefined}
+                rel={activeStore?.slug ? 'noreferrer' : undefined}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white transition"
-                title={userRole === 'lojista' ? 'Ver Minha Vitrine (Nova Aba)' : 'Ver vitrine pública'}
+                title={activeStore?.slug ? 'Ver Vitrine da Loja (Nova Aba)' : 'Ver vitrine pública'}
               >
                 <ArrowLeft className="h-4 w-4 shrink-0" />
               </a>
@@ -1766,7 +1769,7 @@ export function AdminRoutePage() {
 
             {/* Botão dinâmico "Ir para Loja" (Desktop e Mobile) */}
             <a
-              href={`/?loja=${impersonatedStore?.slug || activeStore?.slug || 'clarice'}`}
+              href={`/?loja=${encodeURIComponent(impersonatedStore?.slug || activeStore?.slug || 'clarice')}`}
               target="_blank"
               rel="noopener noreferrer"
               className="flex-1 sm:flex-initial inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#FACC15]/60 bg-[#FACC15] hover:bg-yellow-300 text-slate-950 px-3.5 py-2 text-xs font-extrabold shadow-md shadow-yellow-500/20 transition active:scale-95 cursor-pointer shrink-0"

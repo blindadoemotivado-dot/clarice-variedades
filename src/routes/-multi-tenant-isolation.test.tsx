@@ -1,11 +1,19 @@
 import React from 'react';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, cleanup } from '@testing-library/react';
 import { Storefront, Route } from './index';
+import { AdminRoutePage } from './admin';
+import { MERCHANT_STORE_SLUG_KEY } from '@/hooks/use-tenant';
 import * as tenantService from '@/services/tenantService';
 import * as catalogHook from '@/hooks/use-catalog';
-import type { LojaAfiliado } from '@/types/tenant';
+import { DEFAULT_CLARICE_STORE, type LojaAfiliado } from '@/types/tenant';
 import type { AffiliateProduct } from '@/types/product';
+
+class MockResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
 
 vi.mock('@/components/pwa/InstallAppPrompt', () => ({
   InstallHeaderButton: () => null,
@@ -49,10 +57,20 @@ const mockZiziProduct: AffiliateProduct = {
 };
 
 describe('Multi-Tenant Isolation (Vitrine Pública)', () => {
+  let mockNavigate: ReturnType<typeof vi.fn>;
+
   beforeEach(() => {
     vi.restoreAllMocks();
     sessionStorage.clear();
     localStorage.clear();
+    window.scrollTo = vi.fn();
+    (window as any).ResizeObserver = MockResizeObserver;
+    mockNavigate = vi.fn();
+    vi.spyOn(Route, 'useNavigate').mockReturnValue(mockNavigate as any);
+  });
+
+  afterEach(() => {
+    cleanup();
   });
 
   it('renderiza ?loja=achadinhos-da-zizi isolada sem referências visuais ou textuais à Clarice Achadinhos', async () => {
@@ -123,5 +141,97 @@ describe('Multi-Tenant Isolation (Vitrine Pública)', () => {
     });
 
     expect(screen.queryByText(/Clarice Achadinhos/i)).not.toBeInTheDocument();
+  });
+
+  it('botão "Ir para Loja" no /admin aponta para /?loja=<slug_do_lojista>', async () => {
+    localStorage.setItem(
+      'clarice_lojista_session',
+      JSON.stringify({ slug: 'achadinhos-da-zizi', store: mockZiziStore, timestamp: Date.now() })
+    );
+    sessionStorage.setItem('clarice_admin_authenticated', 'true');
+    sessionStorage.setItem('clarice_admin_role', 'lojista');
+    sessionStorage.setItem('clarice_admin_store_slug', 'achadinhos-da-zizi');
+
+    vi.spyOn(catalogHook, 'useCatalog').mockReturnValue({
+      products: [mockZiziProduct],
+      pendingProducts: [],
+      favorites: [],
+      isSyncing: false,
+      fetchCatalog: vi.fn().mockResolvedValue(undefined),
+      toggleFavorite: vi.fn(),
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      reset: vi.fn(),
+    } as any);
+
+    render(<AdminRoutePage />);
+
+    const irParaLojaLink = await screen.findByRole('link', { name: /Ir para Loja/i });
+    expect(irParaLojaLink).toHaveAttribute('href', '/?loja=achadinhos-da-zizi');
+  });
+
+  it('abertura de / sem query string com lojista salvo no localStorage redireciona para /?loja=<slug_do_lojista>', async () => {
+    localStorage.setItem(MERCHANT_STORE_SLUG_KEY, 'achadinhos-da-zizi');
+    vi.spyOn(Route, 'useSearch').mockReturnValue({} as any);
+    vi.spyOn(tenantService, 'resolvePublicStore').mockResolvedValue({
+      store: mockZiziStore,
+      notFound: false,
+    });
+    vi.spyOn(catalogHook, 'useCatalog').mockReturnValue({
+      products: [mockZiziProduct],
+      pendingProducts: [],
+      favorites: [],
+      isSyncing: false,
+      fetchCatalog: vi.fn().mockResolvedValue(undefined),
+      toggleFavorite: vi.fn(),
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      reset: vi.fn(),
+    } as any);
+
+    render(<Storefront />);
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith({
+        to: '/',
+        search: { loja: 'achadinhos-da-zizi' },
+        replace: true,
+      });
+    });
+
+    const merchantPanelLink = await screen.findByRole('link', { name: /Painel da Minha Loja/i });
+    expect(merchantPanelLink).toHaveAttribute('href', '/admin');
+  });
+
+  it('abertura de / sem sessão e sem ?loja= mantém fallback para a loja clarice', async () => {
+    vi.spyOn(Route, 'useSearch').mockReturnValue({} as any);
+    const resolveSpy = vi.spyOn(tenantService, 'resolvePublicStore').mockResolvedValue({
+      store: DEFAULT_CLARICE_STORE,
+      notFound: false,
+    });
+    vi.spyOn(catalogHook, 'useCatalog').mockReturnValue({
+      products: [],
+      pendingProducts: [],
+      favorites: [],
+      isSyncing: false,
+      fetchCatalog: vi.fn().mockResolvedValue(undefined),
+      toggleFavorite: vi.fn(),
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+      reset: vi.fn(),
+    } as any);
+
+    render(<Storefront />);
+
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledWith({ domain: undefined });
+    });
+
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(screen.getAllByText(/Clarice Achadinhos/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole('link', { name: /^Painel da Loja$/i })).toHaveAttribute('href', '/admin');
   });
 });
