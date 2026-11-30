@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BadgeCheck,
+  BookOpen,
   Boxes,
   Camera,
   Check,
@@ -59,6 +60,7 @@ import {
   DropdownMenuItem,
 } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
+import { KnownErrorsKedbTab } from '@/components/admin/KnownErrorsKedbTab';
 import { useCatalog } from '@/hooks/use-catalog';
 import { CATEGORIES, type AffiliateProduct, type Marketplace } from '@/types/product';
 import { uploadStoreImage } from '@/services/storageService';
@@ -1853,6 +1855,16 @@ export function AdminRoutePage() {
                 <span>Lojas</span>
               </TabsTrigger>
             )}
+
+            {isSuperAdminUser && (
+              <TabsTrigger
+                value="kedb"
+                className="min-h-[40px] px-2.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 data-[state=active]:bg-[#FFE600] data-[state=active]:text-slate-950 transition cursor-pointer text-center"
+              >
+                <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                <span>Base KEDB</span>
+              </TabsTrigger>
+            )}
           </TabsList>
 
           {/* ========================================================================= */}
@@ -3532,6 +3544,12 @@ export function AdminRoutePage() {
                   })()}
                 </div>
               </div>
+            </TabsContent>
+          )}
+
+          {isSuperAdminUser && (
+            <TabsContent value="kedb" className="mt-0">
+              <KnownErrorsKedbTab />
             </TabsContent>
           )}
         </Tabs>

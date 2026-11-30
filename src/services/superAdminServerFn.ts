@@ -3,6 +3,11 @@ import { createClient } from '@supabase/supabase-js';
 import type { SubscriptionPlan, SubscriptionStatus } from '@/types/tenant';
 import { getPlanPermissions } from '@/config/planPermissions';
 import {
+  generateNextKnownErrorCode,
+  type KnownErrorRecord,
+  type UpsertKnownErrorInput,
+} from '@/utils/kedbHelpers';
+import {
   requireLojistaOrAdminAuth,
   requireSuperAdminAuth,
   signServerSessionToken,
@@ -1202,4 +1207,137 @@ export const fetchPublicStoreServerFn = createServerFn({ method: 'POST' })
       return { success: false, store: null, error: error?.message };
     }
     return { success: true, store: sanitizePublicStoreRow(data) };
+  });
+
+function normalizeStringArray(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  return values
+    .map((v) => String(v || '').trim())
+    .filter((v) => v.length > 0);
+}
+
+export const listKnownErrorsServerFn = createServerFn({ method: 'POST' })
+  .inputValidator((data: { authToken?: string }) => data)
+  .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data?.authToken);
+    const supabase = getSupabaseAdmin();
+
+    const { data, error } = await supabase
+      .from('saas_known_errors')
+      .select('*')
+      .order('updated_at', { ascending: false });
+
+    if (error) {
+      return { success: false, items: [] as KnownErrorRecord[], error: error.message };
+    }
+
+    return { success: true, items: (data || []) as KnownErrorRecord[] };
+  });
+
+export const upsertKnownErrorServerFn = createServerFn({ method: 'POST' })
+  .inputValidator((data: { authToken?: string; payload: UpsertKnownErrorInput }) => data)
+  .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data?.authToken);
+    const supabase = getSupabaseAdmin();
+    const payload = ctx.data?.payload;
+
+    if (!payload || !payload.title?.trim() || !payload.symptoms?.trim()) {
+      return { success: false, item: null as KnownErrorRecord | null, error: 'Título e sintomas são obrigatórios.' };
+    }
+
+    const baseRecord = {
+      title: payload.title.trim(),
+      category: String(payload.category || 'Banco / RLS').trim(),
+      severity: payload.severity || 'media',
+      status: payload.status || 'resolvido',
+      symptoms: payload.symptoms.trim(),
+      workaround: String(payload.workaround || '').trim(),
+      root_cause: String(payload.root_cause || '').trim(),
+      permanent_fix: String(payload.permanent_fix || '').trim(),
+      affected_files: normalizeStringArray(payload.affected_files),
+      tags: normalizeStringArray(payload.tags),
+      updated_at: new Date().toISOString(),
+    };
+
+    if (payload.id) {
+      const { data, error } = await supabase
+        .from('saas_known_errors')
+        .update(baseRecord)
+        .eq('id', payload.id)
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        return { success: false, item: null as KnownErrorRecord | null, error: error?.message || 'Erro ao atualizar registro.' };
+      }
+
+      return { success: true, item: data as KnownErrorRecord };
+    }
+
+    const { data: existingRows, error: fetchError } = await supabase
+      .from('saas_known_errors')
+      .select('code');
+
+    if (fetchError) {
+      return { success: false, item: null as KnownErrorRecord | null, error: fetchError.message };
+    }
+
+    const nextCode = generateNextKnownErrorCode(
+      (existingRows || []).map((row) => String(row.code || ''))
+    );
+
+    const { data, error } = await supabase
+      .from('saas_known_errors')
+      .insert({
+        code: nextCode,
+        ...baseRecord,
+        recurrence_count: 1,
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      return { success: false, item: null as KnownErrorRecord | null, error: error?.message || 'Erro ao criar registro.' };
+    }
+
+    return { success: true, item: data as KnownErrorRecord };
+  });
+
+export const incrementKnownErrorRecurrenceServerFn = createServerFn({ method: 'POST' })
+  .inputValidator((data: { authToken?: string; id: string }) => data)
+  .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data?.authToken);
+    const supabase = getSupabaseAdmin();
+    const id = String(ctx.data?.id || '').trim();
+
+    if (!id) {
+      return { success: false, item: null as KnownErrorRecord | null, error: 'ID inválido.' };
+    }
+
+    const { data: existing, error: readError } = await supabase
+      .from('saas_known_errors')
+      .select('recurrence_count')
+      .eq('id', id)
+      .single();
+
+    if (readError || !existing) {
+      return { success: false, item: null as KnownErrorRecord | null, error: readError?.message || 'Registro não encontrado.' };
+    }
+
+    const nextCount = Number(existing.recurrence_count || 0) + 1;
+    const { data, error } = await supabase
+      .from('saas_known_errors')
+      .update({
+        recurrence_count: nextCount,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id)
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      return { success: false, item: null as KnownErrorRecord | null, error: error?.message || 'Erro ao incrementar ocorrência.' };
+    }
+
+    return { success: true, item: data as KnownErrorRecord };
   });
