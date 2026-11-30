@@ -1,5 +1,10 @@
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
-import { lojistaUpdateStoreBrandingServerFn } from './superAdminServerFn';
+import { getAdminAuthToken } from '@/lib/adminSession';
+import {
+  adminListAllStoresServerFn,
+  createStoreServerFn,
+  lojistaUpdateStoreBrandingServerFn,
+} from './superAdminServerFn';
 import {
   DEFAULT_CLARICE_STORE,
   type LojaAfiliado,
@@ -23,7 +28,7 @@ function getLocalStores(): LojaAfiliado[] {
 }
 
 export const PUBLIC_STORE_COLUMNS =
-  'id, slug, nome_loja, subtitulo, cor_primaria, cor_destaque, logo_url, hero_mascote_url, whatsapp_vip_url, instagram_url, plano, status_assinatura, vencimento_em, dominio_customizado, whatsapp_contato, created_at';
+  'id, slug, nome_loja, subtitulo, cor_primaria, cor_destaque, logo_url, hero_mascote_url, banner_url, whatsapp_vip_url, instagram_url, plano, status_assinatura, vencimento_em, dominio_customizado, whatsapp_contato, created_at';
 
 function saveLocalStores(stores: LojaAfiliado[]) {
   if (typeof window === 'undefined') return;
@@ -64,8 +69,10 @@ export function mapRowToStore(row: any): LojaAfiliado {
     corPrimaria: row.cor_primaria || '#0F172A',
     corDestaque: row.cor_destaque || '#FFE600',
     logoUrl: row.logo_url || (isClarice ? '/icons/icon-192x192.png' : undefined),
-    heroMascoteUrl: row.hero_mascote_url || row.banner_url || (isClarice ? '/brand/clarice-hero.png' : undefined),
-    bannerUrl: row.banner_url || row.hero_mascote_url || (isClarice ? '/brand/clarice-hero.png' : undefined),
+    heroMascoteUrl: (row.hero_mascote_url && row.hero_mascote_url !== '/brand/clarice-hero.png')
+      ? row.hero_mascote_url
+      : (row.banner_url || (isClarice ? '/og-image.png' : undefined)),
+    bannerUrl: row.banner_url || ((row.hero_mascote_url && row.hero_mascote_url !== '/brand/clarice-hero.png') ? row.hero_mascote_url : undefined) || (isClarice ? '/og-image.png' : undefined),
     whatsappVipUrl: row.whatsapp_vip_url || '',
     instagramUrl: row.instagram_url || '',
     plano: (row.plano as SubscriptionPlan) || 'start',
@@ -99,7 +106,7 @@ export async function fetchStoreBySlug(slug: string = 'clarice'): Promise<LojaAf
 
   try {
     const { data, error } = await supabase
-      .from('lojas_afiliados')
+      .from('v_lojas_publicas')
       .select(PUBLIC_STORE_COLUMNS)
       .eq('slug', slug)
       .maybeSingle();
@@ -133,7 +140,7 @@ export async function fetchStoreByDomain(domain: string): Promise<LojaAfiliado |
 
   try {
     const { data, error } = await supabase
-      .from('lojas_afiliados')
+      .from('v_lojas_publicas')
       .select(PUBLIC_STORE_COLUMNS)
       .eq('dominio_customizado', cleanDomain)
       .maybeSingle();
@@ -188,13 +195,12 @@ export async function listAllStores(): Promise<LojaAfiliado[]> {
   }
 
   try {
-    const { data, error } = await supabase
-      .from('lojas_afiliados')
-      .select('*')
-      .order('created_at', { ascending: false });
+    const res = await adminListAllStoresServerFn({
+      data: { authToken: getAdminAuthToken() },
+    });
 
-    if (!error && data && data.length > 0) {
-      const stores = data.map(mapRowToStore);
+    if (res?.success && Array.isArray(res.stores) && res.stores.length > 0) {
+      const stores = res.stores.map(mapRowToStore);
       saveLocalStores(stores);
       return stores;
     }
@@ -266,7 +272,45 @@ export async function createStore(input: {
     createdAt: new Date().toISOString(),
   };
 
-  // Salva localmente primeiro
+  // Tenta persistir no Supabase se configurado (nunca mascara erro de gravação)
+  if (isSupabaseConfigured) {
+    const srvRes = await createStoreServerFn({
+      data: {
+        ...input,
+        id: newStore.id,
+        slug: newStore.slug,
+        nomeLoja: newStore.nomeLoja,
+        subtitulo: newStore.subtitulo,
+        corPrimaria: newStore.corPrimaria,
+        corDestaque: newStore.corDestaque,
+        logoUrl: newStore.logoUrl || null,
+        heroMascoteUrl: newStore.heroMascoteUrl || null,
+        whatsappVipUrl: newStore.whatsappVipUrl,
+        instagramUrl: newStore.instagramUrl,
+        plano: newStore.plano,
+        statusAssinatura: newStore.statusAssinatura,
+        ownerEmail: newStore.ownerEmail,
+        ownerPassword: newStore.ownerPassword,
+        dominioCustomizado: newStore.dominioCustomizado,
+        whatsappContato: newStore.whatsappContato,
+        cpfCnpj: newStore.cpfCnpj,
+      },
+    });
+
+    if (!srvRes?.success || !srvRes.data) {
+      throw new Error(srvRes?.error || 'Falha ao salvar sua loja no banco de dados.');
+    }
+
+    const createdStore = mapRowToStore(srvRes.data);
+    const updatedStores = getLocalStores();
+    const idx = updatedStores.findIndex((s) => s.slug === createdStore.slug);
+    if (idx >= 0) updatedStores[idx] = createdStore;
+    else updatedStores.unshift(createdStore);
+    saveLocalStores(updatedStores);
+    return createdStore;
+  }
+
+  // Salva localmente apenas quando Supabase não está configurado (ambiente offline/teste)
   const localStores = getLocalStores();
   const existingIdx = localStores.findIndex((s) => s.slug === newStore.slug);
   if (existingIdx >= 0) {
@@ -275,85 +319,6 @@ export async function createStore(input: {
     localStores.unshift(newStore);
   }
   saveLocalStores(localStores);
-
-  // Tenta persistir no Supabase se configurado
-  if (isSupabaseConfigured) {
-    try {
-      const insertPayload: any = {
-        id: newStore.id,
-        slug: newStore.slug,
-        nome_loja: newStore.nomeLoja,
-        subtitulo: newStore.subtitulo,
-        cor_primaria: newStore.corPrimaria,
-        cor_destaque: newStore.corDestaque,
-        logo_url: newStore.logoUrl || null,
-        hero_mascote_url: newStore.heroMascoteUrl || null,
-        whatsapp_vip_url: newStore.whatsappVipUrl,
-        instagram_url: newStore.instagramUrl,
-        plano: newStore.plano,
-        status_assinatura: newStore.statusAssinatura,
-        shopee_app_id: newStore.shopeeAffiliateId || newStore.shopeeAppId || null,
-        shopee_secret: newStore.mlMattTool
-          ? `${newStore.mlAffiliateTag}|${newStore.mlMattTool}`
-          : newStore.shopeeSecret || newStore.mlAffiliateTag || null,
-        owner_email: newStore.ownerEmail,
-        owner_password: newStore.ownerPassword || null,
-        dominio_customizado: newStore.dominioCustomizado || null,
-        whatsapp_contato: newStore.whatsappContato || null,
-        cpf_cnpj: newStore.cpfCnpj || null,
-      };
-
-      const { data, error } = await supabase
-        .from('lojas_afiliados')
-        .insert(insertPayload)
-        .select()
-        .single();
-
-      if (!error && data) {
-        return mapRowToStore(data);
-      }
-
-      // Fallback seguro se as colunas da migration 0003 ainda não tiverem sido aplicadas
-      if (error && (error.message.includes('column') || error.message.includes('status_assinatura') || error.message.includes('schema cache'))) {
-        const fallbackStatus = newStore.statusAssinatura === 'pendente' ? 'trial' : newStore.statusAssinatura;
-        const effectiveSecret = newStore.mlMattTool
-          ? `${newStore.mlAffiliateTag}|${newStore.mlMattTool}`
-          : newStore.shopeeSecret || newStore.mlAffiliateTag || null;
-
-        const { data: fbData, error: fbError } = await supabase
-          .from('lojas_afiliados')
-          .insert({
-            id: newStore.id,
-            slug: newStore.slug,
-            nome_loja: newStore.nomeLoja,
-            subtitulo: newStore.subtitulo,
-            cor_primaria: newStore.corPrimaria,
-            cor_destaque: newStore.corDestaque,
-            logo_url: newStore.logoUrl || null,
-            hero_mascote_url: newStore.heroMascoteUrl || null,
-            whatsapp_vip_url: newStore.whatsappVipUrl,
-            instagram_url: newStore.instagramUrl,
-            plano: newStore.plano,
-            status_assinatura: fallbackStatus,
-            shopee_app_id: newStore.shopeeAffiliateId || newStore.shopeeAppId || '',
-            shopee_secret: effectiveSecret,
-            owner_email: newStore.ownerEmail,
-            owner_password: newStore.ownerPassword || null,
-            dominio_customizado: newStore.dominioCustomizado || null,
-            whatsapp_contato: newStore.whatsappContato || null,
-            cpf_cnpj: newStore.cpfCnpj || null,
-          })
-          .select()
-          .single();
-
-        if (!fbError && fbData) {
-          return mapRowToStore(fbData);
-        }
-      }
-    } catch (err) {
-      console.warn('[tenantService] Erro ao criar loja no Supabase, mantido em cache local:', err);
-    }
-  }
 
   return newStore;
 }
@@ -371,7 +336,9 @@ export async function updateStoreBranding(
 
   // 1. Tenta atualizar via Server Function segura (Service Role) para blindar contra bloqueios de RLS no painel do lojista
   try {
-    const srvRes = await lojistaUpdateStoreBrandingServerFn({ data: { slug, updates } });
+    const srvRes = await lojistaUpdateStoreBrandingServerFn({
+      data: { slug, updates, authToken: getAdminAuthToken() },
+    });
     if (srvRes?.success && srvRes.data) {
       return mapRowToStore(srvRes.data);
     }
@@ -524,18 +491,17 @@ export async function checkSlugAvailable(slug: string): Promise<boolean> {
 
   if (!isSupabaseConfigured) return true;
 
-  try {
-    const { data, error } = await supabase
-      .from('lojas_afiliados')
-      .select('slug')
-      .eq('slug', clean)
-      .maybeSingle();
+  const { data, error } = await supabase
+    .from('v_lojas_publicas')
+    .select('slug')
+    .eq('slug', clean)
+    .maybeSingle();
 
-    if (!error && data) return false;
-    return true;
-  } catch {
-    return true;
+  if (error) {
+    throw new Error(`Erro ao verificar disponibilidade do endereço: ${error.message}`);
   }
+
+  return !data;
 }
 
 export async function approveStore(idOrSlug: string): Promise<boolean> {

@@ -27,10 +27,29 @@ export function HeroBanner({
   const [settings] = useStoreSettings();
 
   const isClarice = (storeSlug || '').toLowerCase() === 'clarice' || storeName === 'Clarice Achadinhos';
-  const customBanner = (bannerUrl && bannerUrl.trim() !== '') ? bannerUrl.trim() : (mascoteUrl && mascoteUrl.trim() !== '') ? mascoteUrl.trim() : '';
+  const rawBanner = (bannerUrl && bannerUrl.trim() !== '')
+    ? bannerUrl.trim()
+    : (mascoteUrl && mascoteUrl.trim() !== '')
+      ? mascoteUrl.trim()
+      : '';
+  const customBanner = (rawBanner && rawBanner !== '/brand/clarice-hero.png')
+    ? rawBanner
+    : isClarice
+      ? '/og-image.png'
+      : rawBanner;
+
+  let mobileBanner = '';
+  if (typeof window !== 'undefined' && storeSlug) {
+    try {
+      mobileBanner = localStorage.getItem(`clarice:banner_mobile:${storeSlug}`) || '';
+    } catch {
+      mobileBanner = '';
+    }
+  }
+
   const resolvedAvatar = (logoUrl && logoUrl.trim() !== '')
     ? logoUrl.trim()
-    : customBanner || (isClarice ? '/brand/avatar-circular.png' : undefined);
+    : (isClarice ? '/brand/avatar-circular.png' : customBanner);
   const effectiveAccent = accentColor || '#FFE600';
 
   const handleVipClick = () => {
@@ -51,17 +70,52 @@ export function HeroBanner({
   return (
     <div className="space-y-3 mb-4">
       {/* 1. Banner Principal / Hero Banner para Lojas Parceiras e Destaques */}
-      {customBanner && (
+      {(customBanner || mobileBanner) && (
         <div className="relative mx-auto w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-700/60 bg-slate-950 shadow-md">
-          <img
-            src={customBanner}
-            onError={(e) => {
-              e.currentTarget.style.display = 'none';
-            }}
-            alt={`Banner Oficial ${storeName}`}
-            className="w-full h-auto aspect-[1200/628] max-h-[380px] md:max-h-[440px] object-contain object-top rounded-2xl mx-auto block"
-            loading="eager"
-          />
+          {mobileBanner ? (
+            <>
+              <img
+                src={mobileBanner}
+                onError={(e) => {
+                  if (customBanner && e.currentTarget.src !== customBanner) {
+                    e.currentTarget.src = customBanner;
+                  } else {
+                    e.currentTarget.style.display = 'none';
+                  }
+                }}
+                alt={`Banner Oficial Mobile ${storeName}`}
+                className="sm:hidden w-full h-auto max-h-[380px] object-contain object-top rounded-2xl mx-auto block"
+                loading="eager"
+              />
+              <img
+                src={customBanner || mobileBanner}
+                onError={(e) => {
+                  if (isClarice && !e.currentTarget.src.includes('og-image.png')) {
+                    e.currentTarget.src = '/og-image.png';
+                  } else {
+                    e.currentTarget.style.display = 'none';
+                  }
+                }}
+                alt={`Banner Oficial ${storeName}`}
+                className="hidden sm:block w-full h-auto aspect-[1200/628] max-h-[380px] md:max-h-[440px] object-contain object-top rounded-2xl mx-auto"
+                loading="eager"
+              />
+            </>
+          ) : (
+            <img
+              src={customBanner}
+              onError={(e) => {
+                if (isClarice && !e.currentTarget.src.includes('og-image.png')) {
+                  e.currentTarget.src = '/og-image.png';
+                } else {
+                  e.currentTarget.style.display = 'none';
+                }
+              }}
+              alt={`Banner Oficial ${storeName}`}
+              className="w-full h-auto aspect-[1200/628] max-h-[380px] md:max-h-[440px] object-contain object-top rounded-2xl mx-auto block"
+              loading="eager"
+            />
+          )}
         </div>
       )}
 

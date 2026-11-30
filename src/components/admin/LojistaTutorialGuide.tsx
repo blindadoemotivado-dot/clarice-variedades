@@ -108,7 +108,7 @@ export function LojistaTutorialGuide({
   };
 
   // Aula 1: Destaque Principal (Guia Rápido)
-  const featuredLesson: TutorialLesson = lessons[0] || DEFAULT_TUTORIALS[0];
+  const featuredLesson: TutorialLesson = lessons[0] ?? DEFAULT_TUTORIALS[0]!;
 
   // Aulas 2 a 5: Apenas aquelas que possuem vídeo cadastrado
   const secondaryLessons = lessons

@@ -19,6 +19,8 @@ import type { LojaAfiliado } from '@/types/tenant';
 import { applyStoreAffiliateTracking } from '@/utils/affiliateUrl';
 import { PlanGate } from './PlanGate';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import { getAdminAuthToken } from '@/lib/adminSession';
+import { lojistaBatchInsertProductsServerFn } from '@/services/superAdminServerFn';
 import { extractProductMetadataServerFn } from '@/services/productMetadataServerFn';
 
 function hash(s: string): number {
@@ -324,10 +326,26 @@ export function LojistaBatchImport({
           loja_slug: p.lojaSlug || lojaSlug,
         }));
 
-        const { error } = await supabase.from('produtos_clarice').insert(rows);
-        if (error) {
-          console.error('[LojistaBatchImport] Erro Supabase:', error);
-          toast.error(`Aviso banco: ${error.message}`);
+        const authToken = getAdminAuthToken();
+        if (authToken) {
+          const srvRes = await lojistaBatchInsertProductsServerFn({
+            data: {
+              lojaSlug,
+              rows,
+              authToken,
+            },
+          });
+          if (!srvRes?.success) {
+            toast.error(`Erro ao salvar lote: ${srvRes?.error || 'Falha no servidor.'}`);
+            return;
+          }
+        } else {
+          const { error } = await supabase.from('produtos_clarice').insert(rows);
+          if (error) {
+            console.error('[LojistaBatchImport] Erro Supabase:', error);
+            toast.error(`Erro ao salvar lote no banco: ${error.message}`);
+            return;
+          }
         }
       }
 

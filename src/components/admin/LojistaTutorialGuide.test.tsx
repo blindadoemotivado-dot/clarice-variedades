@@ -12,14 +12,12 @@ const mockStore: LojaAfiliado = {
   nomeLoja: 'Loja Teste',
   subtitulo: 'Melhores achadinhos',
   ownerEmail: 'teste@loja.com',
-  ownerName: 'Lojista Teste',
   plano: 'pro',
   statusAssinatura: 'ativo',
   corPrimaria: '#0F172A',
-  corSecundaria: '#FFE600',
+  corDestaque: '#FFE600',
   whatsappVipUrl: 'https://chat.whatsapp.com/test',
-  ativo: true,
-  criadoEm: '2026-11-24T00:00:00Z',
+  createdAt: '2026-11-24T00:00:00Z',
 };
 
 const mockLessons: TutorialLesson[] = [

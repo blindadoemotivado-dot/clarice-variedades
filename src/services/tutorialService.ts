@@ -1,5 +1,7 @@
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import { getAdminAuthToken } from '@/lib/adminSession';
 import type { TutorialLesson } from '@/types/tutorial';
+export type { TutorialLesson };
 import {
   createTutorialUploadUrlServerFn,
   saveTutorialVideoServerFn,
@@ -160,6 +162,7 @@ export async function uploadTutorialVideo(file: File, lessonId: string): Promise
       lessonId,
       fileName: file.name,
       mimeType: file.type || 'video/mp4',
+      authToken: getAdminAuthToken(),
     },
   });
 
@@ -323,6 +326,7 @@ export async function updateTutorialVideo(
       data: {
         id,
         videoUrl: cleanUrl,
+        authToken: getAdminAuthToken(),
       },
     });
     if (!srvRes.success) {

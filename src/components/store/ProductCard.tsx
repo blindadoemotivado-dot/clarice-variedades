@@ -11,7 +11,7 @@ export async function copyText(text: string, success: string) {
   try { await navigator.clipboard.writeText(text); toast.success(success); } catch { toast.error('Não foi possível copiar. Tente novamente.'); }
 }
 
-const floatBtn = 'flex h-7 w-7 items-center justify-center rounded-full border border-border bg-card/90 shadow-2xs backdrop-blur-xs transition-colors';
+const floatBtn = 'flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card/90 shadow-2xs backdrop-blur-xs transition-colors';
 
 export function ProductCard({ product: p, isFavorite, onToggleFavorite }: ProductCardProps) {
   const isShopee = p.marketplace === 'shopee';
@@ -58,7 +58,7 @@ export function ProductCard({ product: p, isFavorite, onToggleFavorite }: Produc
           height={600}
           onError={(e) => {
             e.currentTarget.onerror = null;
-            e.currentTarget.src = '/icon-192.png';
+            e.currentTarget.src = '/icons/icon-192x192.png';
           }}
           className="h-full w-full object-contain object-center transition-transform duration-300 group-hover:scale-105"
         />

@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { AdminRoutePage } from './admin';
 
 // Mock ResizeObserver para Radix UI em ambiente JSDOM
@@ -23,6 +23,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   vi.restoreAllMocks();
 });
 
@@ -91,7 +92,7 @@ describe('AdminRoutePage (/admin)', () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Gestão • Loja Teste Demo/i)).toBeInTheDocument();
-      expect(screen.getByText(/Ver Minha Vitrine/i)).toBeInTheDocument();
+      expect(screen.getByText(/Ir para Loja/i)).toBeInTheDocument();
     });
   });
 
@@ -115,7 +116,7 @@ describe('AdminRoutePage (/admin)', () => {
     expect(screen.getByRole('tab', { name: /Produtos & Ofertas/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /WhatsApp/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Ajustes/i })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /Aulas/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Personalizar Loja/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Lojas/i })).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: /Radar/i })).not.toBeInTheDocument();
 

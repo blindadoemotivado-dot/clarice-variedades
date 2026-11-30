@@ -26,6 +26,7 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import type { LojaAfiliado, SubscriptionPlan, SubscriptionStatus } from '@/types/tenant';
 import { PLANO_PRICES } from '@/types/tenant';
+import { getAdminAuthToken } from '@/lib/adminSession';
 import {
   adminUpdateTenantDataServerFn,
   adminResetTenantPasswordServerFn,
@@ -130,7 +131,9 @@ export function SuperAdminTenantDrawer({
     if (!slug) return;
     setLoadingOverview(true);
     try {
-      const res = await adminGetTenantOverviewServerFn({ data: { slug } });
+      const res = await adminGetTenantOverviewServerFn({
+        data: { slug, authToken: getAdminAuthToken() },
+      });
       if (res.success) {
         setProducts(res.products || []);
         setAuditLogs(res.auditLogs || []);
@@ -160,6 +163,7 @@ export function SuperAdminTenantDrawer({
         data: {
           slug: store.slug,
           actorEmail: superAdminEmail,
+          authToken: getAdminAuthToken(),
           updates: {
             nome_loja: nomeLoja,
             subtitulo,
@@ -242,6 +246,7 @@ export function SuperAdminTenantDrawer({
           ownerEmail,
           newPassword,
           actorEmail: superAdminEmail,
+          authToken: getAdminAuthToken(),
         },
       });
 
@@ -297,6 +302,7 @@ export function SuperAdminTenantDrawer({
           action: 'PRODUTO_EDITADO',
           entityId: product.id,
           entityTitle: product.title,
+          authToken: getAdminAuthToken(),
           payload: {
             field: 'active',
             from: product.active,
@@ -332,6 +338,7 @@ export function SuperAdminTenantDrawer({
           action: 'PRODUTO_EXCLUIDO',
           entityId: product.id,
           entityTitle: product.title,
+          authToken: getAdminAuthToken(),
           payload: { product },
         },
       });
@@ -357,7 +364,7 @@ export function SuperAdminTenantDrawer({
     setRestoringLogId(logId);
     try {
       const res = await adminRestoreProductServerFn({
-        data: { logId, actorEmail: superAdminEmail },
+        data: { logId, actorEmail: superAdminEmail, authToken: getAdminAuthToken() },
       });
 
       if (res.success && res.restoredProduct) {
@@ -388,6 +395,7 @@ export function SuperAdminTenantDrawer({
           slug: store.slug,
           confirmationSlug,
           actorEmail: superAdminEmail,
+          authToken: getAdminAuthToken(),
         },
       });
 
@@ -597,10 +605,9 @@ export function SuperAdminTenantDrawer({
                     onChange={(e) => setPlano(e.target.value as SubscriptionPlan)}
                     className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2.5 text-white outline-none focus:ring-1 focus:ring-[#FFE600]"
                   >
-                    <option value="start">START (R$ 47/mês • 20 produtos)</option>
-                    <option value="pro">PRO (R$ 97/mês • 100 produtos)</option>
-                    <option value="vip">VIP (R$ 197/mês • Ilimitado)</option>
-                    <option value="enterprise">ENTERPRISE (Custom)</option>
+                    <option value="start">START (R$ 67/mês • Até 50 produtos)</option>
+                    <option value="pro">PRO (R$ 117/mês • Produtos ilimitados)</option>
+                    <option value="advanced">ADVANCED (R$ 197/mês • Domínio próprio)</option>
                   </select>
                 </div>
 
@@ -611,10 +618,11 @@ export function SuperAdminTenantDrawer({
                     onChange={(e) => setStatusAssinatura(e.target.value as SubscriptionStatus)}
                     className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2.5 text-white outline-none focus:ring-1 focus:ring-[#FFE600]"
                   >
-                    <option value="ativo">🟢 Ativo (Vitrine Liberada)</option>
+                    <option value="ativo">🟢 Ativo / Cortesia (Vitrine Liberada)</option>
+                    <option value="trial">🔵 Trial (Período de Teste)</option>
                     <option value="pendente">🟡 Pendente (Aguardando Aprovação)</option>
                     <option value="inadimplente">🔴 Inadimplente / Bloqueado</option>
-                    <option value="cancelado">⚫ Cancelado</option>
+                    <option value="suspenso">⚫ Suspenso</option>
                   </select>
                 </div>
 

@@ -1,20 +1,22 @@
 import { createServerFn } from '@tanstack/react-start';
 import { createClient } from '@supabase/supabase-js';
 import type { SubscriptionPlan, SubscriptionStatus } from '@/types/tenant';
-import type { AffiliateProduct } from '@/types/product';
+import { getPlanPermissions } from '@/config/planPermissions';
+import {
+  requireLojistaOrAdminAuth,
+  requireSuperAdminAuth,
+  signServerSessionToken,
+} from './serverAuth';
 
 export function getSupabaseAdmin() {
   const supabaseUrl =
     process.env.VITE_SUPABASE_URL ||
     process.env.SUPABASE_URL ||
     'https://tuxvpzeciwxgxhmcrprt.supabase.co';
-  const supabaseKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    '';
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
   if (!supabaseKey) {
-    throw new Error('Supabase Key não configurada no servidor.');
+    throw new Error('SUPABASE_SERVICE_ROLE_KEY não configurada no servidor.');
   }
 
   return createClient(supabaseUrl, supabaseKey, {
@@ -56,7 +58,193 @@ export interface AdminUpdateTenantDataInput {
     dominio_customizado?: string;
   };
   actorEmail?: string;
+  authToken?: string;
 }
+
+/**
+ * 0A. Autenticação Super Admin via PIN no servidor (emite token assinado)
+ */
+export const verifySuperAdminPinServerFn = createServerFn({ method: 'POST' })
+  .validator((d: { pin: string }) => d)
+  .handler(async (ctx) => {
+    const expectedPin = (
+      process.env.ADMIN_PIN ||
+      process.env.VITE_ADMIN_PIN ||
+      ''
+    ).trim();
+    const receivedPin = (ctx.data?.pin || '').trim();
+
+    if (!expectedPin || receivedPin !== expectedPin) {
+      return { success: false, error: 'PIN incorreto. Tente novamente.' };
+    }
+
+    const token = await signServerSessionToken({
+      role: 'super_admin',
+      email: 'superadmin@clarice.com.br',
+    });
+
+    return { success: true, token };
+  });
+
+/**
+ * 0B. Autenticação de Lojista via E-mail + Senha no servidor (compatível com RLS restrito)
+ */
+export const lojistaLoginServerFn = createServerFn({ method: 'POST' })
+  .validator((d: { email: string; password?: string }) => d)
+  .handler(async (ctx) => {
+    const cleanEmail = (ctx.data?.email || '').trim().toLowerCase();
+    const password = (ctx.data?.password || '').trim();
+
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return { success: false, error: 'Informe um e-mail válido.' };
+    }
+
+    const supabaseAdmin = getSupabaseAdmin();
+    const { data: storeRow, error } = await supabaseAdmin
+      .from('lojas_afiliados')
+      .select('*')
+      .ilike('owner_email', cleanEmail)
+      .maybeSingle();
+
+    if (error || !storeRow) {
+      return {
+        success: false,
+        error: 'Nenhuma loja encontrada para este e-mail. Fale com o suporte ou crie sua conta.',
+      };
+    }
+
+    if (storeRow.status_assinatura === 'pendente') {
+      return {
+        success: false,
+        error:
+          'Acesso bloqueado: Seu cadastro ou pagamento está pendente de confirmação. Efetue o pagamento da sua assinatura para liberar o painel.',
+      };
+    }
+    if (storeRow.status_assinatura === 'suspenso') {
+      return {
+        success: false,
+        error: 'Acesso suspenso: Sua conta está desativada. Fale com a equipe de suporte.',
+      };
+    }
+
+    const savedPassword = (storeRow.owner_password || '').trim();
+    if (savedPassword !== '') {
+      if (!password) {
+        return { success: false, error: 'Informe sua senha de acesso.' };
+      }
+      if (password !== savedPassword) {
+        return { success: false, error: 'Senha incorreta para esta loja. Tente novamente.' };
+      }
+    } else if (password) {
+      await supabaseAdmin
+        .from('lojas_afiliados')
+        .update({ owner_password: password })
+        .eq('slug', storeRow.slug);
+    }
+
+    const token = await signServerSessionToken({
+      role: 'lojista',
+      slug: storeRow.slug,
+      email: cleanEmail,
+    });
+
+    const sanitizedStore = { ...storeRow, owner_password: undefined };
+    return { success: true, store: sanitizedStore, token };
+  });
+
+/**
+ * 0C. Lista todas as lojas SaaS (Super Admin autenticado)
+ */
+export const adminListAllStoresServerFn = createServerFn({ method: 'POST' })
+  .validator((d: { authToken?: string } = {}) => d)
+  .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data?.authToken);
+    const supabaseAdmin = getSupabaseAdmin();
+    const { data, error } = await supabaseAdmin
+      .from('lojas_afiliados')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      return { success: false, error: error.message, stores: [] };
+    }
+    return { success: true, stores: data || [] };
+  });
+
+/**
+ * 0D. Criação segura de loja no /criar-loja via Service Role (nunca mascara erro do banco)
+ */
+export const createStoreServerFn = createServerFn({ method: 'POST' })
+  .validator((d: Record<string, any>) => d)
+  .handler(async (ctx) => {
+    const supabaseAdmin = getSupabaseAdmin();
+    const input = ctx.data || {};
+
+    const cleanSlug = (input.slug || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9_-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+
+    if (!cleanSlug || cleanSlug.length < 3) {
+      return { success: false, error: 'Endereço da loja inválido (mínimo 3 caracteres).' };
+    }
+
+    const { data: existing } = await supabaseAdmin
+      .from('lojas_afiliados')
+      .select('slug')
+      .eq('slug', cleanSlug)
+      .maybeSingle();
+
+    if (existing) {
+      return { success: false, error: 'Este endereço de loja já está em uso.' };
+    }
+
+    const insertPayload: Record<string, any> = {
+      id: input.id,
+      slug: cleanSlug,
+      nome_loja: (input.nomeLoja || '').trim(),
+      subtitulo: (input.subtitulo || '').trim(),
+      cor_primaria: input.corPrimaria || '#0F172A',
+      cor_destaque: input.corDestaque || '#FFE600',
+      logo_url: input.logoUrl || null,
+      hero_mascote_url: input.heroMascoteUrl || null,
+      whatsapp_vip_url: input.whatsappVipUrl || '',
+      instagram_url: input.instagramUrl || '',
+      plano: input.plano || 'start',
+      status_assinatura: input.statusAssinatura || 'pendente',
+      shopee_app_id: input.shopeeAffiliateId || input.shopeeAppId || null,
+      shopee_secret: input.mlMattTool
+        ? `${input.mlAffiliateTag || ''}|${input.mlMattTool}`
+        : input.shopeeSecret || input.mlAffiliateTag || null,
+      owner_email: (input.ownerEmail || '').trim().toLowerCase(),
+      owner_password: (input.ownerPassword || '').trim() || null,
+      dominio_customizado:
+        input.plano === 'advanced'
+          ? (input.dominioCustomizado || '').trim().toLowerCase() || null
+          : null,
+      whatsapp_contato: (input.whatsappContato || '').trim() || null,
+      cpf_cnpj: (input.cpfCnpj || '').trim() || null,
+    };
+
+    const { data, error } = await supabaseAdmin
+      .from('lojas_afiliados')
+      .insert(insertPayload)
+      .select()
+      .single();
+
+    if (error || !data) {
+      return {
+        success: false,
+        error: error?.message || 'Não foi possível salvar sua loja no banco de dados.',
+      };
+    }
+
+    return { success: true, data: { ...data, owner_password: undefined } };
+  });
 
 /**
  * 1. Atualiza qualquer dado cadastral / afiliado da loja com auditoria
@@ -64,6 +252,7 @@ export interface AdminUpdateTenantDataInput {
 export const adminUpdateTenantDataServerFn = createServerFn({ method: 'POST' })
   .validator((d: AdminUpdateTenantDataInput) => d)
   .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data.authToken);
     const { slug, updates, actorEmail } = ctx.data;
     const supabaseAdmin = getSupabaseAdmin();
 
@@ -92,7 +281,18 @@ export const adminUpdateTenantDataServerFn = createServerFn({ method: 'POST' })
       if (updates.instagram_url !== undefined) dbPayload.instagram_url = updates.instagram_url.trim();
       if (updates.cor_primaria !== undefined) dbPayload.cor_primaria = updates.cor_primaria;
       if (updates.cor_destaque !== undefined) dbPayload.cor_destaque = updates.cor_destaque;
-      if (updates.dominio_customizado !== undefined) dbPayload.dominio_customizado = updates.dominio_customizado.trim().toLowerCase() || null;
+
+      const effectivePlan = (updates.plano ?? currentStore.plano ?? 'start') as SubscriptionPlan;
+      if (updates.dominio_customizado !== undefined) {
+        const cleanDomain = updates.dominio_customizado.trim().toLowerCase() || null;
+        if (cleanDomain && effectivePlan !== 'advanced') {
+          return {
+            success: false,
+            error: 'Domínio customizado é exclusivo do plano Advanced (R$ 197/mês).',
+          };
+        }
+        dbPayload.dominio_customizado = cleanDomain;
+      }
 
       // Tratamento de tags de afiliado
       const effectiveMlTag =
@@ -186,8 +386,9 @@ export const adminUpdateTenantDataServerFn = createServerFn({ method: 'POST' })
  * 2. Redefine a senha do lojista no Supabase Auth e lojas_afiliados com auditoria
  */
 export const adminResetTenantPasswordServerFn = createServerFn({ method: 'POST' })
-  .validator((d: { slug: string; ownerEmail: string; newPassword: string; actorEmail?: string }) => d)
+  .validator((d: { slug: string; ownerEmail: string; newPassword: string; actorEmail?: string; authToken?: string }) => d)
   .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data.authToken);
     const { slug, ownerEmail, newPassword, actorEmail } = ctx.data;
     const supabaseAdmin = getSupabaseAdmin();
     const cleanEmail = ownerEmail.trim().toLowerCase();
@@ -260,8 +461,9 @@ export const adminResetTenantPasswordServerFn = createServerFn({ method: 'POST' 
  * 3. Exclui a loja permanentemente (produtos + lojas_afiliados + Auth) com auditoria
  */
 export const adminDeleteTenantServerFn = createServerFn({ method: 'POST' })
-  .validator((d: { slug: string; confirmationSlug: string; actorEmail?: string }) => d)
+  .validator((d: { slug: string; confirmationSlug: string; actorEmail?: string; authToken?: string }) => d)
   .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data.authToken);
     const { slug, confirmationSlug, actorEmail } = ctx.data;
     const cleanSlug = slug.trim().toLowerCase();
 
@@ -342,8 +544,9 @@ export const adminDeleteTenantServerFn = createServerFn({ method: 'POST' })
  * 4. Retorna panorama completo da loja (dados, produtos e últimos 100 logs de auditoria)
  */
 export const adminGetTenantOverviewServerFn = createServerFn({ method: 'POST' })
-  .validator((d: { slug: string }) => d)
+  .validator((d: { slug: string; authToken?: string }) => d)
   .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data.authToken);
     const { slug } = ctx.data;
     const cleanSlug = slug.trim().toLowerCase();
     const supabaseAdmin = getSupabaseAdmin();
@@ -390,8 +593,9 @@ export const adminGetTenantOverviewServerFn = createServerFn({ method: 'POST' })
  * 5. Restaura produto excluído a partir do snapshot salvo em saas_audit_logs
  */
 export const adminRestoreProductServerFn = createServerFn({ method: 'POST' })
-  .validator((d: { logId: string; actorEmail?: string }) => d)
+  .validator((d: { logId: string; actorEmail?: string; authToken?: string }) => d)
   .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data.authToken);
     const { logId, actorEmail } = ctx.data;
     const supabaseAdmin = getSupabaseAdmin();
 
@@ -491,9 +695,11 @@ export const recordProductAuditServerFn = createServerFn({ method: 'POST' })
       entityId?: string;
       entityTitle?: string;
       payload?: Record<string, any>;
+      authToken?: string;
     }) => d
   )
   .handler(async (ctx) => {
+    await requireLojistaOrAdminAuth(ctx.data.authToken, ctx.data.lojaSlug);
     const { lojaSlug, actorRole, actorEmail, action, entityId, entityTitle, payload } = ctx.data;
     const supabaseAdmin = getSupabaseAdmin();
 
@@ -519,6 +725,7 @@ export interface AdminShopeeCredentialsInput {
   appId: string;
   secret: string;
   actorEmail?: string;
+  authToken?: string;
 }
 
 /**
@@ -527,6 +734,7 @@ export interface AdminShopeeCredentialsInput {
 export const adminSaveGlobalShopeeCredentialsServerFn = createServerFn({ method: 'POST' })
   .validator((d: AdminShopeeCredentialsInput) => d)
   .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data.authToken);
     const { appId, secret, actorEmail } = ctx.data;
     const supabaseAdmin = getSupabaseAdmin();
     const cleanAppId = appId?.trim() || null;
@@ -585,8 +793,9 @@ export const adminSaveGlobalShopeeCredentialsServerFn = createServerFn({ method:
  * Lê credenciais globais da Shopee Affiliate Open API (GraphQL)
  */
 export const adminGetGlobalShopeeCredentialsServerFn = createServerFn({ method: 'POST' })
-  .validator((d: { actorEmail?: string } = {}) => d)
-  .handler(async () => {
+  .validator((d: { actorEmail?: string; authToken?: string } = {}) => d)
+  .handler(async (ctx) => {
+    await requireSuperAdminAuth(ctx.data?.authToken);
     const supabaseAdmin = getSupabaseAdmin();
     let appId =
       process.env.SHOPEE_APP_ID ||
@@ -629,6 +838,7 @@ export const adminGetGlobalShopeeCredentialsServerFn = createServerFn({ method: 
 export interface LojistaUpdateStoreBrandingInput {
   slug: string;
   updates: Record<string, any>;
+  authToken?: string;
 }
 
 /**
@@ -638,13 +848,32 @@ export interface LojistaUpdateStoreBrandingInput {
 export const lojistaUpdateStoreBrandingServerFn = createServerFn({ method: 'POST' })
   .validator((d: LojistaUpdateStoreBrandingInput) => d)
   .handler(async (ctx) => {
-    const { slug, updates } = ctx.data;
+    const { slug, updates, authToken } = ctx.data;
     const cleanSlug = (slug || '').trim().toLowerCase();
     if (!cleanSlug) {
       return { success: false, error: 'Slug da loja não informado.' };
     }
 
+    await requireLojistaOrAdminAuth(authToken, cleanSlug);
     const supabaseAdmin = getSupabaseAdmin();
+
+    // Valida regra de plano no backend para domínio customizado (exclusivo Advanced)
+    if (updates.dominioCustomizado !== undefined) {
+      const cleanDomain = (updates.dominioCustomizado || '').trim().toLowerCase();
+      if (cleanDomain) {
+        const { data: storeRow } = await supabaseAdmin
+          .from('lojas_afiliados')
+          .select('plano')
+          .eq('slug', cleanSlug)
+          .maybeSingle();
+        if (storeRow && storeRow.plano !== 'advanced') {
+          return {
+            success: false,
+            error: 'Domínio customizado é exclusivo do plano Advanced (R$ 197/mês).',
+          };
+        }
+      }
+    }
 
     const dbPayload: Record<string, any> = {};
     if (updates.nomeLoja !== undefined) dbPayload.nome_loja = updates.nomeLoja;
@@ -693,4 +922,204 @@ export const lojistaUpdateStoreBrandingServerFn = createServerFn({ method: 'POST
       console.error('[lojistaUpdateStoreBrandingServerFn] Exceção:', err);
       return { success: false, error: err?.message || 'Falha ao atualizar branding da loja.' };
     }
+  });
+
+export interface ClickEventsSummary {
+  totalVisitas: number;
+  cliquesPorPlano: {
+    start: number;
+    pro: number;
+    advanced: number;
+  };
+  cliquesCtaFinal: number;
+  taxaCliqueCta: number;
+  tableReady: boolean;
+}
+
+/**
+ * Resumo dos últimos 7 dias de cliques e funil na rota /criar-loja.
+ */
+export const fetchClickEventsSummaryServerFn = createServerFn({ method: 'POST' })
+  .validator((d: { authToken?: string } = {}) => d)
+  .handler(async (ctx): Promise<{ success: boolean; data: ClickEventsSummary }> => {
+    const empty: ClickEventsSummary = {
+      totalVisitas: 0,
+      cliquesPorPlano: { start: 0, pro: 0, advanced: 0 },
+      cliquesCtaFinal: 0,
+      taxaCliqueCta: 0,
+      tableReady: true,
+    };
+
+    try {
+      await requireSuperAdminAuth(ctx.data?.authToken);
+      const supabaseAdmin = getSupabaseAdmin();
+      const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+      const { data, error } = await supabaseAdmin
+        .from('eventos_clique')
+        .select('evento, plano')
+        .eq('rota', '/criar-loja')
+        .gte('created_at', sevenDaysAgo)
+        .limit(5000);
+
+      if (error) {
+        console.warn('[fetchClickEventsSummaryServerFn] Erro ao consultar eventos_clique:', error.message);
+        return { success: false, data: { ...empty, tableReady: false } };
+      }
+
+      const rows = data || [];
+      let totalVisitas = 0;
+      let cliquesCtaFinal = 0;
+      const cliquesPorPlano = { start: 0, pro: 0, advanced: 0 };
+
+      for (const row of rows) {
+        if (row.evento === 'page_view_criar_loja') {
+          totalVisitas += 1;
+        } else if (row.evento === 'select_plano') {
+          if (row.plano === 'start') cliquesPorPlano.start += 1;
+          else if (row.plano === 'pro') cliquesPorPlano.pro += 1;
+          else if (row.plano === 'advanced') cliquesPorPlano.advanced += 1;
+        } else if (row.evento === 'click_criar_minha_loja') {
+          cliquesCtaFinal += 1;
+        }
+      }
+
+      const taxaCliqueCta =
+        totalVisitas > 0 ? Math.round((cliquesCtaFinal / totalVisitas) * 1000) / 10 : 0;
+
+      return {
+        success: true,
+        data: {
+          totalVisitas,
+          cliquesPorPlano,
+          cliquesCtaFinal,
+          taxaCliqueCta,
+          tableReady: true,
+        },
+      };
+    } catch (err: any) {
+      console.warn('[fetchClickEventsSummaryServerFn] Exceção:', err?.message);
+      return { success: false, data: { ...empty, tableReady: false } };
+    }
+  });
+
+/**
+ * Salva/atualiza produto individual de forma segura (valida autorização e limite do plano Start)
+ */
+export const lojistaSaveProductServerFn = createServerFn({ method: 'POST' })
+  .validator(
+    (d: {
+      lojaSlug: string;
+      editingProductId?: string | null;
+      payload: Record<string, any>;
+      authToken?: string;
+    }) => d
+  )
+  .handler(async (ctx) => {
+    const { lojaSlug, editingProductId, payload, authToken } = ctx.data;
+    const cleanSlug = (lojaSlug || '').trim().toLowerCase();
+    if (!cleanSlug) {
+      return { success: false, error: 'Slug da loja não informado.' };
+    }
+
+    const session = await requireLojistaOrAdminAuth(authToken, cleanSlug);
+    const supabaseAdmin = getSupabaseAdmin();
+
+    // Valida limite de 50 produtos para plano Start na criação
+    if (!editingProductId && session.role !== 'super_admin') {
+      const { data: storeRow } = await supabaseAdmin
+        .from('lojas_afiliados')
+        .select('plano')
+        .eq('slug', cleanSlug)
+        .maybeSingle();
+
+      const plan = (storeRow?.plano as SubscriptionPlan) || 'start';
+      const permissions = getPlanPermissions(plan);
+      if (Number.isFinite(permissions.maxProducts)) {
+        const { count } = await supabaseAdmin
+          .from('produtos_clarice')
+          .select('*', { count: 'exact', head: true })
+          .eq('loja_slug', cleanSlug);
+
+        if ((count ?? 0) >= permissions.maxProducts) {
+          return {
+            success: false,
+            error: `Limite de ${permissions.maxProducts} produtos do plano ${plan.toUpperCase()} atingido. Faça upgrade para cadastrar produtos ilimitados.`,
+          };
+        }
+      }
+    }
+
+    if (editingProductId) {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        editingProductId
+      );
+      let query = supabaseAdmin.from('produtos_clarice').update(payload);
+      query = isUuid
+        ? query.eq('id', editingProductId)
+        : query.eq('mlb_id', editingProductId);
+      const { error } = await query.eq('loja_slug', cleanSlug);
+      if (error) return { success: false, error: error.message };
+      return { success: true, id: editingProductId };
+    }
+
+    const { data: inserted, error } = await supabaseAdmin
+      .from('produtos_clarice')
+      .insert({ ...payload, loja_slug: cleanSlug })
+      .select('id')
+      .single();
+
+    if (error) return { success: false, error: error.message };
+    return { success: true, id: inserted?.id };
+  });
+
+/**
+ * Importação em lote segura (valida autorização e limite do plano Start no backend)
+ */
+export const lojistaBatchInsertProductsServerFn = createServerFn({ method: 'POST' })
+  .validator(
+    (d: {
+      lojaSlug: string;
+      rows: Record<string, any>[];
+      authToken?: string;
+    }) => d
+  )
+  .handler(async (ctx) => {
+    const { lojaSlug, rows, authToken } = ctx.data;
+    const cleanSlug = (lojaSlug || '').trim().toLowerCase();
+    if (!cleanSlug || !Array.isArray(rows) || rows.length === 0) {
+      return { success: false, error: 'Dados inválidos para importação em lote.' };
+    }
+
+    const session = await requireLojistaOrAdminAuth(authToken, cleanSlug);
+    const supabaseAdmin = getSupabaseAdmin();
+
+    if (session.role !== 'super_admin') {
+      const { data: storeRow } = await supabaseAdmin
+        .from('lojas_afiliados')
+        .select('plano')
+        .eq('slug', cleanSlug)
+        .maybeSingle();
+
+      const plan = (storeRow?.plano as SubscriptionPlan) || 'start';
+      const permissions = getPlanPermissions(plan);
+      if (Number.isFinite(permissions.maxProducts)) {
+        const { count } = await supabaseAdmin
+          .from('produtos_clarice')
+          .select('*', { count: 'exact', head: true })
+          .eq('loja_slug', cleanSlug);
+
+        const currentCount = count ?? 0;
+        if (currentCount + rows.length > permissions.maxProducts) {
+          return {
+            success: false,
+            error: `Limite de ${permissions.maxProducts} produtos do plano ${plan.toUpperCase()} atingido (${currentCount} ativos).`,
+          };
+        }
+      }
+    }
+
+    const { error } = await supabaseAdmin.from('produtos_clarice').insert(rows);
+    if (error) return { success: false, error: error.message };
+    return { success: true };
   });

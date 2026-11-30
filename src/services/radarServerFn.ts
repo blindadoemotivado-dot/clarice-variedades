@@ -1,5 +1,6 @@
 import { createServerFn } from '@tanstack/react-start';
 import { createClient } from '@supabase/supabase-js';
+import { requireSuperAdminAuth } from './serverAuth';
 
 export interface RadarSyncResult {
   success: boolean;
@@ -9,23 +10,31 @@ export interface RadarSyncResult {
 }
 
 export const syncRadarOffersServerFn = createServerFn({ method: 'POST' })
-  .validator((d: { tag?: string; term?: string } | undefined) => d)
-  .handler(async (): Promise<RadarSyncResult> => {
+  .validator((d: { tag?: string; term?: string; authToken?: string } | undefined) => d)
+  .handler(async (ctx): Promise<RadarSyncResult> => {
+    try {
+      await requireSuperAdminAuth(ctx.data?.authToken);
+    } catch (err: any) {
+      return {
+        success: false,
+        newDealsCount: 0,
+        totalPendingCount: 0,
+        message: err?.message || 'Não autorizado.',
+      };
+    }
+
     const supabaseUrl =
       process.env.VITE_SUPABASE_URL ||
       process.env.SUPABASE_URL ||
       'https://tuxvpzeciwxgxhmcrprt.supabase.co';
-    const supabaseKey =
-      process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.VITE_SUPABASE_ANON_KEY ||
-      '';
+    const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
     if (!supabaseKey) {
       return {
         success: false,
         newDealsCount: 0,
         totalPendingCount: 0,
-        message: 'Chave de conexão Supabase não configurada no servidor.',
+        message: 'SUPABASE_SERVICE_ROLE_KEY não configurada no servidor.',
       };
     }
 

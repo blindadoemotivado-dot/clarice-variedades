@@ -18,18 +18,29 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  // Validação opcional de token webhook
+  // Validação obrigatória de token webhook
   const webhookToken = process.env.ASAAS_WEBHOOK_TOKEN;
-  if (webhookToken) {
-    const receivedToken = isFetch
-      ? req.headers.get('asaas-access-token')
-      : req?.headers?.['asaas-access-token'];
-    if (receivedToken !== webhookToken) {
-      if (isFetch) {
-        return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
-      }
-      return res.status(401).json({ error: 'Unauthorized' });
+  if (!webhookToken) {
+    if (isFetch) {
+      return new Response(JSON.stringify({ error: 'ASAAS_WEBHOOK_TOKEN not configured' }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      });
     }
+    return res.status(500).json({ error: 'ASAAS_WEBHOOK_TOKEN not configured' });
+  }
+
+  const receivedToken = isFetch
+    ? req.headers.get('asaas-access-token')
+    : req?.headers?.['asaas-access-token'];
+  if (receivedToken !== webhookToken) {
+    if (isFetch) {
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return res.status(401).json({ error: 'Unauthorized' });
   }
 
   let body = {};

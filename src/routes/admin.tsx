@@ -63,6 +63,10 @@ import { useCatalog } from '@/hooks/use-catalog';
 import { CATEGORIES, type AffiliateProduct, type Marketplace } from '@/types/product';
 import { uploadStoreImage } from '@/services/storageService';
 import {
+  fetchClickEventsSummaryServerFn,
+  type ClickEventsSummary,
+} from '@/services/superAdminServerFn';
+import {
   listAllStores,
   createStore,
   updateStoreSubscriptionStatus,
@@ -73,6 +77,7 @@ import {
   approveStore,
   rejectStore,
   updateStorePassword,
+  mapRowToStore,
 } from '@/services/tenantService';
 import {
   DEFAULT_CLARICE_STORE,
@@ -97,7 +102,11 @@ import {
   recordProductAuditServerFn,
   adminGetGlobalShopeeCredentialsServerFn,
   adminSaveGlobalShopeeCredentialsServerFn,
+  verifySuperAdminPinServerFn,
+  lojistaLoginServerFn,
+  lojistaSaveProductServerFn,
 } from '@/services/superAdminServerFn';
+import { getAdminAuthToken, setAdminAuthToken } from '@/lib/adminSession';
 import { applyStoreAffiliateTracking } from '@/utils/affiliateUrl';
 import { cloneStarterCatalogToStore } from '@/services/starterCatalogService';
 import { resolveMlAffiliateLinkServerFn } from '@/services/mlAffiliateServerFn';
@@ -222,6 +231,16 @@ export function AdminRoutePage() {
   const [stores, setStores] = useState<LojaAfiliado[]>([]);
   const [loadingStores, setLoadingStores] = useState(false);
   const [selectedStoreFilter, setSelectedStoreFilter] = useState<string>('todos');
+  const [clickSummary, setClickSummary] = useState<ClickEventsSummary | null>(null);
+  const [loadingClickSummary, setLoadingClickSummary] = useState(false);
+
+  // Loja ativa para personalização e disparador (Matriz Clarice para Super Admin, loja parceira para Lojista ou Modo Suporte)
+  const activeStore = useMemo(() => {
+    if (userRole === 'lojista' && loggedStore) {
+      return loggedStore;
+    }
+    return stores.find((s) => s.slug === 'clarice') || DEFAULT_CLARICE_STORE;
+  }, [userRole, loggedStore, stores]);
 
   // Gestão de Vídeos Tutoriais da Clarice (Super Admin)
   const [adminTutorials, setAdminTutorials] = useState<TutorialLesson[]>([]);
@@ -429,13 +448,21 @@ export function AdminRoutePage() {
   // Carrega lojas SaaS para o Super Admin
   const loadStores = async () => {
     setLoadingStores(true);
+    setLoadingClickSummary(true);
     try {
-      const data = await listAllStores();
+      const [data, clicksRes] = await Promise.all([
+        listAllStores(),
+        fetchClickEventsSummaryServerFn({ data: { authToken: getAdminAuthToken() } }).catch(() => null),
+      ]);
       setStores(data);
+      if (clicksRes?.data) {
+        setClickSummary(clicksRes.data);
+      }
     } catch {
       toast.error('Erro ao carregar lojas SaaS.');
     } finally {
       setLoadingStores(false);
+      setLoadingClickSummary(false);
     }
   };
 
@@ -445,16 +472,46 @@ export function AdminRoutePage() {
     }
   }, [isAuthenticated, userRole]);
 
-  // Login Super Admin via PIN
-  const handlePinSubmit = (e: FormEvent) => {
+  // Login Super Admin via PIN (validado no servidor com token assinado)
+  const handlePinSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (DEFAULT_PIN && pinInput.trim() === DEFAULT_PIN) {
+    const enteredPin = pinInput.trim();
+    if (!enteredPin) {
+      setPinError(true);
+      toast.error('Informe o PIN de acesso.');
+      return;
+    }
+
+    let authorized = false;
+    let issuedToken: string | undefined;
+
+    if (isSupabaseConfigured) {
+      try {
+        const res = await verifySuperAdminPinServerFn({ data: { pin: enteredPin } });
+        if (res?.success && res.token) {
+          authorized = true;
+          issuedToken = res.token;
+        }
+      } catch {
+        if (DEFAULT_PIN && enteredPin === DEFAULT_PIN) {
+          authorized = true;
+        }
+      }
+    } else if (DEFAULT_PIN && enteredPin === DEFAULT_PIN) {
+      authorized = true;
+    }
+
+    if (authorized) {
       if (typeof window !== 'undefined') {
         try {
           sessionStorage.setItem('clarice_admin_authenticated', 'true');
           sessionStorage.setItem('clarice_admin_role', 'super_admin');
           sessionStorage.removeItem('clarice_admin_store_slug');
-          localStorage.setItem('clarice_admin_session', JSON.stringify({ authenticated: true, timestamp: Date.now() }));
+          setAdminAuthToken(issuedToken || null);
+          localStorage.setItem(
+            'clarice_admin_session',
+            JSON.stringify({ authenticated: true, token: issuedToken, timestamp: Date.now() })
+          );
           localStorage.removeItem('clarice_lojista_session');
         } catch {
           // ignore
@@ -470,7 +527,7 @@ export function AdminRoutePage() {
     }
   };
 
-  // Login Lojista via E-mail + Senha
+  // Login Lojista via E-mail + Senha (validado no servidor compatível com RLS)
   const handleLojistaLogin = async (e: FormEvent) => {
     e.preventDefault();
     const email = lojistaEmailInput.trim().toLowerCase();
@@ -483,35 +540,41 @@ export function AdminRoutePage() {
 
     setLojistaLoginLoading(true);
     try {
-      const store = await fetchStoreByOwnerEmail(email);
-      if (!store) {
-        toast.error('Nenhuma loja encontrada para este e-mail. Fale com o suporte ou crie sua conta.');
-        return;
-      }
+      let store: LojaAfiliado | null = null;
+      let issuedToken: string | undefined;
 
-      // Validação de status da assinatura para login
-      if (store.statusAssinatura === 'pendente') {
-        toast.error('Acesso bloqueado: Seu cadastro ou pagamento está pendente de confirmação. Efetue o pagamento da sua assinatura para liberar o painel.');
-        return;
-      }
-      if (store.statusAssinatura === 'suspenso') {
-        toast.error('Acesso suspenso: Sua conta está desativada. Fale com a equipe de suporte.');
-        return;
-      }
-
-      // Validação de senha com compatibilidade para lojas antigas
-      if (store.ownerPassword && store.ownerPassword.trim() !== '') {
-        if (!password) {
-          toast.error('Informe sua senha de acesso.');
+      if (isSupabaseConfigured) {
+        const srvRes = await lojistaLoginServerFn({ data: { email, password } });
+        if (!srvRes?.success || !srvRes.store) {
+          toast.error(srvRes?.error || 'Falha ao autenticar lojista.');
           return;
         }
-        if (password !== store.ownerPassword.trim()) {
-          toast.error('Senha incorreta para esta loja. Tente novamente.');
-          return;
-        }
+        store = mapRowToStore(srvRes.store);
+        issuedToken = srvRes.token;
       } else {
-        // Loja antiga sem senha: se o lojista digitou uma senha, salva para os próximos logins
-        if (password) {
+        store = await fetchStoreByOwnerEmail(email);
+        if (!store) {
+          toast.error('Nenhuma loja encontrada para este e-mail. Fale com o suporte ou crie sua conta.');
+          return;
+        }
+        if (store.statusAssinatura === 'pendente') {
+          toast.error('Acesso bloqueado: Seu cadastro ou pagamento está pendente de confirmação. Efetue o pagamento da sua assinatura para liberar o painel.');
+          return;
+        }
+        if (store.statusAssinatura === 'suspenso') {
+          toast.error('Acesso suspenso: Sua conta está desativada. Fale com a equipe de suporte.');
+          return;
+        }
+        if (store.ownerPassword && store.ownerPassword.trim() !== '') {
+          if (!password) {
+            toast.error('Informe sua senha de acesso.');
+            return;
+          }
+          if (password !== store.ownerPassword.trim()) {
+            toast.error('Senha incorreta para esta loja. Tente novamente.');
+            return;
+          }
+        } else if (password) {
           updateStorePassword(store.slug, password).catch(() => { });
         }
       }
@@ -521,7 +584,11 @@ export function AdminRoutePage() {
           sessionStorage.setItem('clarice_admin_authenticated', 'true');
           sessionStorage.setItem('clarice_admin_role', 'lojista');
           sessionStorage.setItem('clarice_admin_store_slug', store.slug);
-          localStorage.setItem('clarice_lojista_session', JSON.stringify({ slug: store.slug, store, timestamp: Date.now() }));
+          setAdminAuthToken(issuedToken || null);
+          localStorage.setItem(
+            'clarice_lojista_session',
+            JSON.stringify({ slug: store.slug, store, token: issuedToken, timestamp: Date.now() })
+          );
           localStorage.removeItem('clarice_admin_session');
         } catch {
           // ignore
@@ -562,7 +629,9 @@ export function AdminRoutePage() {
   // Transição segura de abas com React.startTransition e resolução de apelidos
   const handleTabChange = (value: string) => {
     let resolved = value;
-    if (value === 'minha-loja' || value === 'minha-assinatura') {
+    if (value === 'minha-loja' || value === 'guia-uso' || value === 'personalizar-loja') {
+      resolved = 'personalizar-loja';
+    } else if (value === 'minha-assinatura') {
       resolved = 'config';
     } else if (value === 'disparador-vip') {
       resolved = 'whatsapp';
@@ -597,7 +666,9 @@ export function AdminRoutePage() {
         })
         .finally(() => setLoadingAdminTutorials(false));
 
-      adminGetGlobalShopeeCredentialsServerFn()
+      adminGetGlobalShopeeCredentialsServerFn({
+        data: { authToken: getAdminAuthToken() },
+      })
         .then((res) => {
           if (res?.success) {
             setGlobalShopeeAppId(res.appId || '');
@@ -616,7 +687,8 @@ export function AdminRoutePage() {
         data: {
           appId: globalShopeeAppId,
           secret: globalShopeeSecret,
-          actorEmail: userEmail || 'superadmin@clarice.com.br',
+          actorEmail: loggedStore?.ownerEmail || 'superadmin@clarice.com.br',
+          authToken: getAdminAuthToken(),
         },
       });
       if (res?.success) {
@@ -741,7 +813,7 @@ export function AdminRoutePage() {
 
   const handleToggleProductFeatured = async (product: AffiliateProduct) => {
     const newFeatured = !product.featured;
-    c.updateProduct(product.id, { featured: newFeatured });
+    c.update({ ...product, featured: newFeatured });
     if (isSupabaseConfigured) {
       try {
         await supabase
@@ -850,7 +922,8 @@ export function AdminRoutePage() {
     const activeStore =
       userRole === 'lojista' && loggedStore
         ? loggedStore
-        : stores.find((s) => s.slug === (selectedStoreFilter === 'todos' ? 'clarice' : selectedStoreFilter));
+        : impersonatedStore ||
+          stores.find((s) => s.slug === (selectedStoreFilter === 'todos' ? 'clarice' : selectedStoreFilter));
 
     // Determina o preço atualmente ativo para proteção estrita
     const existingCurrentPrice =
@@ -1009,11 +1082,11 @@ export function AdminRoutePage() {
       const sharedUrl = searchParams.get('url') || searchParams.get('text') || searchParams.get('title');
       if (sharedUrl) {
         const parsed = parseShopeeSharedText(sharedUrl);
-        const targetUrl = parsed.url || sharedUrl.trim();
+        const targetUrl = parsed?.url || sharedUrl.trim();
         setProductAffiliateUrl(targetUrl);
-        if (parsed.marketplace === 'shopee') setProductMarketplace('shopee');
-        else if (parsed.marketplace === 'mercadolivre') setProductMarketplace('mercadolivre');
-        if (parsed.extractedPrice) setProductCurrentPrice(parsed.extractedPrice);
+        if (parsed?.marketplace === 'shopee') setProductMarketplace('shopee');
+        else if (parsed?.marketplace === 'mercadolivre') setProductMarketplace('mercadolivre');
+        if (parsed?.currentPrice) setProductCurrentPrice(parsed.currentPrice);
         setActiveTab('produtos');
         toast.success('📱 Link compartilhado do Android recebido!', {
           description: 'Puxando informações do produto automaticamente...',
@@ -1111,7 +1184,7 @@ export function AdminRoutePage() {
       toast.success('Produto cadastrado com sucesso!');
     }
 
-    // Persiste no Supabase
+    // Persiste no Supabase (via Server Function autenticada quando há token, respeitando limite do plano no backend)
     if (isSupabaseConfigured) {
       try {
         const payload = {
@@ -1135,7 +1208,40 @@ export function AdminRoutePage() {
           loja_slug: newProduct.lojaSlug,
         };
 
-        if (editingProductId) {
+        const authToken = getAdminAuthToken();
+        if (authToken) {
+          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+            newProduct.id
+          );
+          const srvRes = await lojistaSaveProductServerFn({
+            data: {
+              lojaSlug: newProduct.lojaSlug,
+              editingProductId,
+              payload: !editingProductId && isUuid ? { id: newProduct.id, ...payload } : payload,
+              authToken,
+            },
+          });
+
+          if (!srvRes?.success) {
+            toast.error(`Erro ao salvar no banco: ${srvRes?.error || 'Falha no servidor.'}`);
+          } else {
+            if (!editingProductId && srvRes.id && srvRes.id !== newProduct.id) {
+              c.update({ ...newProduct, id: srvRes.id });
+            }
+            await recordProductAuditServerFn({
+              data: {
+                lojaSlug: newProduct.lojaSlug,
+                actorRole: userRole,
+                actorEmail: userRole === 'super_admin' ? 'super_admin@clarice.com' : (loggedStore?.ownerEmail || undefined),
+                action: editingProductId ? 'PRODUTO_EDITADO' : 'PRODUTO_CRIADO',
+                entityId: srvRes.id || editingProductId || newProduct.id,
+                entityTitle: newProduct.title,
+                payload: { product: newProduct },
+                authToken,
+              },
+            }).catch(() => { });
+          }
+        } else if (editingProductId) {
           const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(editingProductId);
           let updateQuery = supabase.from('produtos_clarice').update(payload);
           updateQuery = isUuid ? updateQuery.eq('id', editingProductId) : updateQuery.eq('mlb_id', editingProductId);
@@ -1143,18 +1249,6 @@ export function AdminRoutePage() {
           if (updErr) {
             console.warn('[Admin] Erro ao atualizar no Supabase:', updErr.message);
             toast.error(`Erro ao salvar no banco: ${updErr.message}`);
-          } else {
-            await recordProductAuditServerFn({
-              data: {
-                lojaSlug: newProduct.lojaSlug,
-                actorRole: userRole,
-                actorEmail: userRole === 'super_admin' ? 'super_admin@clarice.com' : (loggedStore?.ownerEmail || undefined),
-                action: 'PRODUTO_EDITADO',
-                entityId: editingProductId,
-                entityTitle: newProduct.title,
-                payload: { product: newProduct },
-              },
-            }).catch(() => { });
           }
         } else {
           const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(newProduct.id);
@@ -1166,18 +1260,6 @@ export function AdminRoutePage() {
           if (insErr) {
             console.warn('[Admin] Aviso ao inserir no Supabase:', insErr.message);
             toast.error(`Aviso banco: ${insErr.message}`);
-          } else {
-            await recordProductAuditServerFn({
-              data: {
-                lojaSlug: newProduct.lojaSlug,
-                actorRole: userRole,
-                actorEmail: userRole === 'super_admin' ? 'super_admin@clarice.com' : (loggedStore?.ownerEmail || undefined),
-                action: 'PRODUTO_CRIADO',
-                entityId: inserted?.id || newProduct.id,
-                entityTitle: newProduct.title,
-                payload: { product: newProduct },
-              },
-            }).catch(() => { });
           }
         }
       } catch (err) {
@@ -1543,28 +1625,29 @@ export function AdminRoutePage() {
   // =========================================================================
   return (
     <div className="min-h-screen bg-[#0B1329] text-slate-100">
-      {/* Banner Fixo: Modo Suporte Super Admin */}
-      {impersonatedStore && (
-        <div className="sticky top-0 z-40 flex items-center justify-between bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 px-4 py-2 text-xs font-black text-slate-950 shadow-md">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="flex h-2.5 w-2.5 rounded-full bg-slate-950 animate-ping shrink-0" />
-            <span className="truncate">
-              🛡️ Modo Suporte Super Admin • Gerenciando: <strong>{impersonatedStore.nomeLoja}</strong> (/{impersonatedStore.slug})
-            </span>
+      <div className="sticky top-0 z-40">
+        {/* Banner Fixo: Modo Suporte Super Admin */}
+        {impersonatedStore && (
+          <div className="flex items-center justify-between bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 px-4 py-2 text-xs font-black text-slate-950 shadow-md">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="flex h-2.5 w-2.5 rounded-full bg-slate-950 animate-ping shrink-0" />
+              <span className="truncate">
+                🛡️ Modo Suporte Super Admin • Gerenciando: <strong>{impersonatedStore.nomeLoja}</strong> (/{impersonatedStore.slug})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleExitSupportMode}
+              className="ml-3 shrink-0 rounded-xl bg-slate-950 text-white px-3 py-1.5 text-xs font-black shadow hover:bg-slate-900 transition flex items-center gap-1.5 active:scale-95"
+            >
+              <Crown className="h-3.5 w-3.5 text-[#FFE600]" />
+              <span>Voltar ao Super Admin</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleExitSupportMode}
-            className="ml-3 shrink-0 rounded-xl bg-slate-950 text-white px-3 py-1.5 text-xs font-black shadow hover:bg-slate-900 transition flex items-center gap-1.5 active:scale-95"
-          >
-            <Crown className="h-3.5 w-3.5 text-[#FFE600]" />
-            <span>Voltar ao Super Admin</span>
-          </button>
-        </div>
-      )}
+        )}
 
-      {/* Header do Painel */}
-      <header className="border-b border-slate-800 bg-[#0F172A]/90 backdrop-blur-md sticky top-0 z-30 px-3 sm:px-4 py-2.5 sm:py-3.5">
+        {/* Header do Painel */}
+        <header className="border-b border-slate-800 bg-[#0F172A]/90 backdrop-blur-md px-3 sm:px-4 py-2.5 sm:py-3.5">
         <div className="mx-auto flex max-w-7xl flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
           {/* Linha 1 no Mobile (3 elementos: [← Admin Clarice] [👑 MASTER] [Sair]) / Lado Esquerdo no Desktop */}
           <div className="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto min-w-0">
@@ -1630,19 +1713,17 @@ export function AdminRoutePage() {
               </button>
             )}
 
-            {userRole === 'lojista' && loggedStore && !impersonatedStore && (
-              <a
-                href={`/?loja=${loggedStore.slug}`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex-1 sm:flex-initial inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#FFE600] hover:bg-yellow-400 text-slate-950 px-3.5 py-2 text-xs font-bold shadow-md shadow-yellow-500/20 transition active:scale-95 cursor-pointer"
-                title="Abrir minha vitrine pública em nova aba"
-              >
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                <span className="sm:hidden whitespace-nowrap">↗ Ver Vitrine</span>
-                <span className="hidden sm:inline whitespace-nowrap">↗ Ver Minha Vitrine</span>
-              </a>
-            )}
+            {/* Botão dinâmico "Ir para Loja" (Desktop e Mobile) */}
+            <a
+              href={`/?loja=${impersonatedStore?.slug || activeStore?.slug || 'clarice'}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex-1 sm:flex-initial inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#FACC15]/60 bg-[#FACC15] hover:bg-yellow-300 text-slate-950 px-3.5 py-2 text-xs font-extrabold shadow-md shadow-yellow-500/20 transition active:scale-95 cursor-pointer shrink-0"
+              title={`Abrir vitrine pública de ${impersonatedStore?.nomeLoja || activeStore?.nomeLoja || 'Clarice Achadinhos'} em nova aba`}
+            >
+              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+              <span className="whitespace-nowrap">Ir para Loja</span>
+            </a>
 
             {/* Botão Sair no Desktop */}
             <button
@@ -1655,6 +1736,7 @@ export function AdminRoutePage() {
           </div>
         </div>
       </header>
+      </div>
 
       {/* Conteúdo Principal com Abas */}
       <main className="mx-auto max-w-7xl px-3 sm:px-4 py-3 sm:py-6 overflow-x-hidden w-full max-w-full">
@@ -1706,11 +1788,11 @@ export function AdminRoutePage() {
             </TabsTrigger>
 
             <TabsTrigger
-              value="guia-uso"
+              value="personalizar-loja"
               className="min-h-[40px] px-2.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 data-[state=active]:bg-[#FFE600] data-[state=active]:text-slate-950 transition cursor-pointer text-center"
             >
-              <GraduationCap className="h-3.5 w-3.5 shrink-0" />
-              <span>Aulas</span>
+              <Palette className="h-3.5 w-3.5 shrink-0" />
+              <span>Personalizar Loja</span>
             </TabsTrigger>
 
             {isSuperAdminUser && (
@@ -2444,7 +2526,22 @@ export function AdminRoutePage() {
                   </div>
                 </div>
 
-                {c.products.filter((p) => p.lojaSlug === (loggedStore?.slug || 'clarice')).length === 0 ? (
+                {c.isSyncing && c.products.filter((p) => p.lojaSlug === (loggedStore?.slug || 'clarice')).length === 0 ? (
+                  <div className="space-y-2.5 py-2" aria-label="Carregando produtos">
+                    {Array.from({ length: 4 }).map((_, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center gap-3 rounded-2xl border border-slate-800/80 bg-slate-950/60 p-3 animate-pulse"
+                      >
+                        <div className="h-12 w-12 rounded-xl bg-slate-800 shrink-0" />
+                        <div className="flex-1 space-y-2">
+                          <div className="h-3 w-20 rounded bg-slate-800" />
+                          <div className="h-4 w-3/4 rounded bg-slate-800" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : c.products.filter((p) => p.lojaSlug === (loggedStore?.slug || 'clarice')).length === 0 ? (
                   <div className="py-12 px-4 text-center rounded-2xl border border-dashed border-slate-800 bg-slate-950/40">
                     <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FFE600]/10 text-[#FFE600] border border-yellow-500/20">
                       <Sparkles className="h-6 w-6" />
@@ -2568,32 +2665,24 @@ export function AdminRoutePage() {
           </TabsContent>
 
           {/* ========================================================================= */}
-          {/* ABA 2 (LOJISTA): DISPARADOR VIP PARA WHATSAPP */}
+          {/* ABA 2 (SUPER ADMIN E LOJISTAS): DISPARADOR VIP PARA WHATSAPP             */}
           {/* ========================================================================= */}
-          {userRole === 'lojista' && loggedStore && (
+          {activeStore && (
             <TabsContent value="whatsapp" className="space-y-6 overflow-x-hidden w-full max-w-full">
               <LojistaVipDispatcher
-                store={loggedStore}
+                store={activeStore}
                 products={c.products}
-                permissions={lojistaPermissions}
+                permissions={userRole === 'super_admin' ? getPlanPermissions('advanced') : lojistaPermissions}
                 onUpgrade={() => handleTabChange('minha-assinatura')}
               />
             </TabsContent>
           )}
 
           {/* ========================================================================= */}
-          {/* ABA 3 (LOJISTA): AJUSTES DA LOJA (BRANDING & ASSINATURA SAAS) */}
+          {/* ABA 3 (LOJISTA): AJUSTES DA LOJA (ASSINATURA SAAS)                       */}
           {/* ========================================================================= */}
           {userRole === 'lojista' && loggedStore && (
             <TabsContent value="config" className="space-y-6 overflow-x-hidden w-full max-w-full">
-              <LojistaStoreSettings
-                store={loggedStore}
-                permissions={lojistaPermissions}
-                onSaved={(updates) => {
-                  setLoggedStore((prev) => (prev ? { ...prev, ...updates } : prev));
-                }}
-                onUpgrade={() => handleTabChange('minha-assinatura')}
-              />
 
               <div className="rounded-3xl border border-slate-800 bg-[#0F172A] p-4 sm:p-6 shadow-xl max-w-2xl overflow-x-hidden w-full">
                 <div className="border-b border-slate-800 pb-4 mb-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -2743,13 +2832,24 @@ export function AdminRoutePage() {
           )}
 
           {/* ========================================================================= */}
-          {/* ABA 5 (LOJISTA): GUIA DE USO COM VÍDEOS TUTORIAIS DA CLARICE */}
+          {/* ABA 4 (SUPER ADMIN E LOJISTAS): PERSONALIZAR LOJA                         */}
           {/* ========================================================================= */}
-          {userRole === 'lojista' && loggedStore && (
-            <TabsContent value="guia-uso" className="space-y-6 overflow-x-hidden w-full max-w-full">
-              <LojistaTutorialGuide
-                store={loggedStore}
-                onNavigateTab={handleTabChange}
+          {activeStore && (
+            <TabsContent value="personalizar-loja" className="space-y-6 overflow-x-hidden w-full max-w-full">
+              <LojistaStoreSettings
+                key={activeStore.slug}
+                store={activeStore}
+                permissions={userRole === 'super_admin' ? getPlanPermissions('advanced') : lojistaPermissions}
+                onSaved={(updates) => {
+                  if (userRole === 'lojista') {
+                    setLoggedStore((prev) => (prev ? { ...prev, ...updates } : prev));
+                  } else {
+                    setStores((prev) =>
+                      prev.map((s) => (s.slug === activeStore.slug ? { ...s, ...updates } : s))
+                    );
+                  }
+                }}
+                onUpgrade={() => handleTabChange('minha-assinatura')}
               />
             </TabsContent>
           )}
@@ -2782,6 +2882,62 @@ export function AdminRoutePage() {
                 <div className="rounded-3xl border border-slate-800 bg-[#0F172A] p-4">
                   <span className="text-xs font-bold text-[#FFE600]">MRR Estimado</span>
                   <p className="mt-1 text-2xl font-black text-[#FFE600]">{formatBRL(saasMetrics.mrr)}</p>
+                </div>
+              </div>
+
+              {/* Card Rápido: Cliques em /criar-loja (Últimos 7 dias) */}
+              <div className="rounded-3xl border border-slate-800 bg-[#0F172A] p-5 shadow-xl">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3 mb-4">
+                  <div>
+                    <h3 className="font-black text-white text-sm sm:text-base flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-[#FFE600]" />
+                      Cliques em /criar-loja (Últimos 7 dias)
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Funil de aquisição: visitas na página, interesse nos planos e cliques no botão Criar minha loja.
+                    </p>
+                  </div>
+                  {loadingClickSummary && (
+                    <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="rounded-2xl border border-slate-800 bg-slate-950 p-3.5">
+                    <span className="text-[11px] font-bold text-slate-400">Total de Visitas</span>
+                    <p className="mt-1 text-xl font-black text-white">
+                      {clickSummary?.totalVisitas ?? 0}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-800 bg-slate-950 p-3.5">
+                    <span className="text-[11px] font-bold text-slate-400">Cliques por Plano</span>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                      <span className="rounded-md bg-slate-800 px-2 py-0.5 text-slate-200">
+                        Start: {clickSummary?.cliquesPorPlano.start ?? 0}
+                      </span>
+                      <span className="rounded-md bg-yellow-400/20 px-2 py-0.5 text-yellow-300">
+                        Pro: {clickSummary?.cliquesPorPlano.pro ?? 0}
+                      </span>
+                      <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-emerald-300">
+                        Adv: {clickSummary?.cliquesPorPlano.advanced ?? 0}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-800 bg-slate-950 p-3.5">
+                    <span className="text-[11px] font-bold text-emerald-400">Cliques CTA Final</span>
+                    <p className="mt-1 text-xl font-black text-emerald-400">
+                      {clickSummary?.cliquesCtaFinal ?? 0}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-800 bg-slate-950 p-3.5">
+                    <span className="text-[11px] font-bold text-[#FFE600]">Taxa de Clique CTA</span>
+                    <p className="mt-1 text-xl font-black text-[#FFE600]">
+                      {(clickSummary?.taxaCliqueCta ?? 0).toFixed(1)}%
+                    </p>
+                  </div>
                 </div>
               </div>
 
@@ -3157,16 +3313,16 @@ export function AdminRoutePage() {
                   </div>
                 </div>
 
-                {/* Gerenciador de Vídeos Tutoriais da Clarice */}
+                {/* Vídeo Único da Plataforma (Guia Rápido) */}
                 <div className="mt-8 pt-6 border-t border-slate-800">
                   <div className="flex items-center justify-between mb-4">
                     <div>
                       <h3 className="font-black text-white text-sm sm:text-base flex items-center gap-2">
                         <GraduationCap className="h-4 w-4 text-[#FFE600]" />
-                        Vídeos da Central de Ajuda • Guia de Uso da Clarice
+                        Vídeo Único • Guia Rápido da Plataforma
                       </h3>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Defina as URLs dos vídeos tutoriais para os lojistas parceiros (YouTube, Vimeo ou .mp4). O primeiro slot é exibido em destaque principal como Guia Rápido (45s). As aulas 2 a 5 só são exibidas para os lojistas caso possuam um vídeo cadastrado.
+                        Configure o vídeo único de boas-vindas e guia rápido da plataforma (YouTube, Vimeo ou .mp4).
                       </p>
                     </div>
                     {loadingAdminTutorials && (
@@ -3174,73 +3330,67 @@ export function AdminRoutePage() {
                     )}
                   </div>
 
-                  <div className="space-y-3">
-                    {adminTutorials.map((lesson, idx) => (
-                      <div
-                        key={lesson.id}
-                        className={cn(
-                          'rounded-2xl border p-3.5 space-y-2.5 transition',
-                          idx === 0
-                            ? 'border-[#FFE600]/40 bg-gradient-to-r from-amber-500/10 via-slate-950 to-slate-950'
-                            : 'border-slate-800 bg-slate-950'
-                        )}
-                      >
+                  {(() => {
+                    const singleLesson = adminTutorials[0] || {
+                      id: '1',
+                      ordem: 1,
+                      titulo: 'Guia Rápido da Plataforma',
+                      descricao: 'Apresentação rápida de uso da plataforma para lojistas e administradores.',
+                      duracao: '45s',
+                      videoUrl: '',
+                    };
+                    return (
+                      <div className="rounded-2xl border border-[#FFE600]/40 bg-gradient-to-r from-amber-500/10 via-slate-950 to-slate-950 p-3.5 space-y-2.5 transition">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#FFE600] text-slate-950 font-black text-[10px]">
-                              {lesson.ordem}
+                              1
                             </span>
                             <span className="font-bold text-white text-xs sm:text-sm">
-                              {lesson.titulo}
+                              Guia Rápido da Plataforma
                             </span>
-                            {idx === 0 ? (
-                              <span className="rounded-full bg-[#FFE600]/20 border border-[#FFE600]/40 px-2 py-0.5 text-[10px] font-black uppercase text-[#FFE600]">
-                                ⚡ Destaque Principal
-                              </span>
-                            ) : (
-                              <span className="rounded-full bg-slate-900 border border-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-400">
-                                {tutorialUrlDrafts[lesson.id] ? '✅ Ativo no Painel' : 'Oculto sem vídeo'}
-                              </span>
-                            )}
+                            <span className="rounded-full bg-[#FFE600]/20 border border-[#FFE600]/40 px-2 py-0.5 text-[10px] font-black uppercase text-[#FFE600]">
+                              ⚡ Vídeo Único
+                            </span>
                           </div>
                           <span className="text-[10px] font-semibold text-slate-400">
-                            {lesson.duracao}
+                            {singleLesson.duracao || '45s'}
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-400 line-clamp-1">
-                          {lesson.descricao}
+                          {singleLesson.descricao}
                         </p>
 
                         <div className="flex items-center gap-2 pt-1 flex-wrap sm:flex-nowrap">
                           <input
                             type="url"
-                            value={tutorialUrlDrafts[lesson.id] ?? ''}
+                            value={tutorialUrlDrafts[singleLesson.id] ?? ''}
                             onChange={(e) =>
                               setTutorialUrlDrafts((prev) => ({
                                 ...prev,
-                                [lesson.id]: e.target.value,
+                                [singleLesson.id]: e.target.value,
                               }))
                             }
-                            placeholder={idx === 0 ? "Ex: https://youtu.be/... ou URL direta .mp4 (Guia Rápido)" : "Ex: https://youtu.be/... ou URL direta .mp4"}
+                            placeholder="Ex: https://youtu.be/... ou URL direta .mp4 (Guia Rápido)"
                             className="flex-1 min-w-[200px] rounded-xl border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-[#FFE600] focus:outline-none"
                           />
 
                           {/* Upload direto de vídeo MP4/WebM */}
                           <input
-                            id={`tutorial-file-${lesson.id}`}
+                            id={`tutorial-file-${singleLesson.id}`}
                             type="file"
                             accept="video/mp4,video/webm,video/quicktime"
                             className="hidden"
-                            onChange={(e) => handleUploadTutorialFile(lesson.id, e)}
+                            onChange={(e) => handleUploadTutorialFile(singleLesson.id, e)}
                           />
                           <button
                             type="button"
-                            disabled={uploadingTutorialId === lesson.id}
-                            onClick={() => document.getElementById(`tutorial-file-${lesson.id}`)?.click()}
+                            disabled={uploadingTutorialId === singleLesson.id}
+                            onClick={() => document.getElementById(`tutorial-file-${singleLesson.id}`)?.click()}
                             className="rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 hover:text-white px-3 py-1.5 text-xs font-bold text-slate-200 transition active:scale-95 disabled:opacity-50 flex items-center gap-1.5 shrink-0"
                             title="Enviar vídeo .mp4 ou .webm do computador"
                           >
-                            {uploadingTutorialId === lesson.id ? (
+                            {uploadingTutorialId === singleLesson.id ? (
                               <>
                                 <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FFE600]" />
                                 <span className="text-[#FFE600]">Enviando...</span>
@@ -3255,11 +3405,11 @@ export function AdminRoutePage() {
 
                           <button
                             type="button"
-                            onClick={() => handleSaveTutorialVideo(lesson.id)}
-                            disabled={savingTutorialId === lesson.id}
+                            onClick={() => handleSaveTutorialVideo(singleLesson.id)}
+                            disabled={savingTutorialId === singleLesson.id}
                             className="rounded-xl bg-[#FFE600] hover:bg-yellow-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition active:scale-95 disabled:opacity-50 flex items-center gap-1.5 shrink-0"
                           >
-                            {savingTutorialId === lesson.id ? (
+                            {savingTutorialId === singleLesson.id ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
                               <Check className="h-3.5 w-3.5" />
@@ -3268,8 +3418,8 @@ export function AdminRoutePage() {
                           </button>
                         </div>
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })()}
                 </div>
               </div>
             </TabsContent>

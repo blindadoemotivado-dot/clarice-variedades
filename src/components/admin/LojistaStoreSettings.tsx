@@ -41,6 +41,14 @@ export function LojistaStoreSettings({
   const [storeBrandAccentColor, setStoreBrandAccentColor] = useState(store.corDestaque || '#FFE600');
   const [storeBrandLogoUrl, setStoreBrandLogoUrl] = useState(store.logoUrl || '');
   const [storeBrandMascoteUrl, setStoreBrandMascoteUrl] = useState(store.heroMascoteUrl || '');
+  const [storeBrandMobileBannerUrl, setStoreBrandMobileBannerUrl] = useState(() => {
+    if (typeof window === 'undefined' || !store?.slug) return '';
+    try {
+      return localStorage.getItem(`clarice:banner_mobile:${store.slug}`) || '';
+    } catch {
+      return '';
+    }
+  });
   const [storeBrandWhatsappVip, setStoreBrandWhatsappVip] = useState(store.whatsappVipUrl || '');
   const [storeBrandInstagram, setStoreBrandInstagram] = useState(store.instagramUrl || '');
   const [storeBrandDomain, setStoreBrandDomain] = useState(store.dominioCustomizado || '');
@@ -64,6 +72,13 @@ export function LojistaStoreSettings({
       setStoreBrandAccentColor(store.corDestaque || '#FFE600');
       setStoreBrandLogoUrl(store.logoUrl || '');
       setStoreBrandMascoteUrl(store.heroMascoteUrl || '');
+      try {
+        setStoreBrandMobileBannerUrl(
+          (typeof window !== 'undefined' && store.slug && localStorage.getItem(`clarice:banner_mobile:${store.slug}`)) || ''
+        );
+      } catch {
+        setStoreBrandMobileBannerUrl('');
+      }
       setStoreBrandWhatsappVip(store.whatsappVipUrl || '');
       setStoreBrandInstagram(store.instagramUrl || '');
       setStoreBrandDomain(store.dominioCustomizado || '');
@@ -75,10 +90,11 @@ export function LojistaStoreSettings({
         store.shopeeSecret && !store.shopeeSecret.includes('|') ? store.shopeeSecret : ''
       );
     }
-  }, [store]);
+  }, [store.id, store.slug]);
 
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [uploadingMascote, setUploadingMascote] = useState(false);
+  const [uploadingMobileBanner, setUploadingMobileBanner] = useState(false);
   const [isSavingBrand, setIsSavingBrand] = useState(false);
 
   // Upload do Logo da Loja
@@ -103,22 +119,42 @@ export function LojistaStoreSettings({
     }
   };
 
-  // Upload do Banner Hero / Imagem Destaque
+  // Upload do Banner Hero / Imagem Destaque (Desktop)
   const handleMascoteUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     setUploadingMascote(true);
     try {
-      toast.info('Otimizando e enviando imagem do Banner Hero...');
+      toast.info('Otimizando e enviando imagem do Banner Hero (Desktop)...');
       const url = await uploadStoreImage(file, 'banners', store.slug);
       setStoreBrandMascoteUrl(url);
-      toast.success('Banner Hero enviado com sucesso!');
+      toast.success('Banner Hero (Desktop) enviado com sucesso!');
     } catch (err: any) {
       console.error('[LojistaStoreSettings] Falha no upload do banner hero:', err);
       toast.error(`Erro ao subir imagem: ${err?.message || 'Tente novamente'}`);
     } finally {
       setUploadingMascote(false);
+      e.target.value = '';
+    }
+  };
+
+  // Upload do Banner Hero (Mobile)
+  const handleMobileBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setUploadingMobileBanner(true);
+    try {
+      toast.info('Otimizando e enviando imagem do Banner Hero (Mobile)...');
+      const url = await uploadStoreImage(file, 'banners', `${store.slug}-mobile`);
+      setStoreBrandMobileBannerUrl(url);
+      toast.success('Banner Hero (Mobile) enviado com sucesso!');
+    } catch (err: any) {
+      console.error('[LojistaStoreSettings] Falha no upload do banner mobile:', err);
+      toast.error(`Erro ao subir banner mobile: ${err?.message || 'Tente novamente'}`);
+    } finally {
+      setUploadingMobileBanner(false);
       e.target.value = '';
     }
   };
@@ -146,6 +182,18 @@ export function LojistaStoreSettings({
         shopeeAppId: storeShopeeAppId.trim() || storeShopeeAffiliateId.trim(),
         shopeeSecret: storeShopeeSecret.trim() || undefined,
       };
+
+      if (typeof window !== 'undefined' && store.slug) {
+        try {
+          if (storeBrandMobileBannerUrl.trim()) {
+            localStorage.setItem(`clarice:banner_mobile:${store.slug}`, storeBrandMobileBannerUrl.trim());
+          } else {
+            localStorage.removeItem(`clarice:banner_mobile:${store.slug}`);
+          }
+        } catch {
+          // ignore
+        }
+      }
 
       const ok = await updateStoreBranding(store.slug, updates);
       if (ok) {
@@ -330,10 +378,10 @@ export function LojistaStoreSettings({
             <div className="flex items-center justify-between mb-1">
               <div>
                 <label className="block text-xs font-semibold text-slate-300">
-                  Banner Hero / Imagem Destaque
+                  Banner Hero (Desktop)
                 </label>
                 <p className="text-[10px] text-slate-400">
-                  Exibido no lado direito do banner no topo da vitrine.
+                  Exibido no topo da vitrine em telas grandes (1200×628).
                 </p>
               </div>
               <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-[#FFE600] rounded-xl text-[11px] font-bold cursor-pointer border border-slate-700 transition shrink-0">
@@ -342,7 +390,7 @@ export function LojistaStoreSettings({
                 ) : (
                   <Upload className="h-3.5 w-3.5" />
                 )}
-                <span>{uploadingMascote ? 'Enviando...' : '📤 Subir Banner Hero'}</span>
+                <span>{uploadingMascote ? 'Enviando...' : '📤 Subir Desktop'}</span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp,image/jpg"
@@ -356,13 +404,13 @@ export function LojistaStoreSettings({
               type="url"
               value={storeBrandMascoteUrl}
               onChange={(e) => setStoreBrandMascoteUrl(e.target.value)}
-              placeholder="https://... ou clique em 'Subir Banner Hero'"
+              placeholder="https://... ou clique em 'Subir Desktop'"
               className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs text-white outline-none focus:ring-2 focus:ring-[#FFE600]"
             />
             {storeBrandMascoteUrl && (
               <div className="mt-2.5 rounded-2xl border border-slate-800 bg-slate-950/80 p-2.5">
                 <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5 px-1">
-                  <span className="font-semibold text-slate-300">Prévia do Banner Hero da Vitrine:</span>
+                  <span className="font-semibold text-slate-300">Prévia Banner Desktop:</span>
                   <button
                     type="button"
                     onClick={() => setStoreBrandMascoteUrl('')}
@@ -371,10 +419,10 @@ export function LojistaStoreSettings({
                     Remover
                   </button>
                 </div>
-                <div className="h-36 sm:h-44 w-full rounded-xl overflow-hidden bg-slate-900 flex items-center justify-center border border-slate-800/80 p-1">
+                <div className="h-32 sm:h-40 w-full rounded-xl overflow-hidden bg-slate-900 flex items-center justify-center border border-slate-800/80 p-1">
                   <img
                     src={storeBrandMascoteUrl}
-                    alt="Prévia do Banner Hero"
+                    alt="Prévia do Banner Hero Desktop"
                     className="h-full w-full object-contain"
                     onError={(e) => {
                       e.currentTarget.style.display = 'none';
@@ -384,6 +432,70 @@ export function LojistaStoreSettings({
               </div>
             )}
           </div>
+        </div>
+
+        {/* Banner Hero (Mobile) */}
+        <div className="rounded-2xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-300">
+                Banner Hero (Mobile) — Opcional
+              </label>
+              <p className="text-[10px] text-slate-400">
+                Se não informado, o Banner Desktop será exibido de forma responsiva no celular.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-[#FFE600] rounded-xl text-[11px] font-bold cursor-pointer border border-slate-700 transition shrink-0">
+              {uploadingMobileBanner ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" />
+              )}
+              <span>{uploadingMobileBanner ? 'Enviando...' : '📱 Subir Mobile'}</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/jpg"
+                className="hidden"
+                disabled={uploadingMobileBanner}
+                onChange={handleMobileBannerUpload}
+              />
+            </label>
+          </div>
+          <input
+            type="url"
+            value={storeBrandMobileBannerUrl}
+            onChange={(e) => setStoreBrandMobileBannerUrl(e.target.value)}
+            placeholder="https://... (opcional para celular)"
+            className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs text-white outline-none focus:ring-2 focus:ring-[#FFE600]"
+          />
+          {(storeBrandMobileBannerUrl || storeBrandMascoteUrl) && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5 px-1">
+                <span className="font-semibold text-slate-300">
+                  Prévia Mobile ({storeBrandMobileBannerUrl ? 'Personalizado' : 'Usando Desktop'}):
+                </span>
+                {storeBrandMobileBannerUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setStoreBrandMobileBannerUrl('')}
+                    className="text-red-400 hover:text-red-300 underline text-[10px]"
+                  >
+                    Limpar Mobile
+                  </button>
+                )}
+              </div>
+              <div className="mx-auto max-w-[260px] h-28 rounded-xl overflow-hidden bg-slate-950 flex items-center justify-center border border-slate-800 p-1">
+                <img
+                  src={storeBrandMobileBannerUrl || storeBrandMascoteUrl}
+                  alt="Prévia do Banner Hero Mobile"
+                  className="h-full w-full object-contain"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Prévia ao Compartilhar no WhatsApp & Redes Sociais */}
@@ -541,6 +653,8 @@ export function LojistaStoreSettings({
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="url"
+                name="ml_extract_url"
+                autoComplete="off"
                 value={extractUrlInput}
                 onChange={(e) => setExtractUrlInput(e.target.value)}
                 onPaste={(e) => {
@@ -577,6 +691,9 @@ export function LojistaStoreSettings({
               </label>
               <input
                 type="text"
+                name="store_ml_affiliate_tag"
+                autoComplete="off"
+                data-lpignore="true"
                 value={storeMlAffiliateTag}
                 onChange={(e) => setStoreMlAffiliateTag(e.target.value)}
                 placeholder="Ex: tatianemirianbernardoconcei"
@@ -593,6 +710,9 @@ export function LojistaStoreSettings({
               </label>
               <input
                 type="text"
+                name="store_ml_matt_tool"
+                autoComplete="off"
+                data-lpignore="true"
                 value={storeMlMattTool}
                 onChange={(e) => setStoreMlMattTool(e.target.value)}
                 placeholder="Ex: 51555285"
@@ -609,6 +729,9 @@ export function LojistaStoreSettings({
               </label>
               <input
                 type="text"
+                name="store_shopee_affiliate_id"
+                autoComplete="off"
+                data-lpignore="true"
                 value={storeShopeeAffiliateId}
                 onChange={(e) => setStoreShopeeAffiliateId(e.target.value)}
                 placeholder="Ex: 18318420060"
@@ -638,6 +761,9 @@ export function LojistaStoreSettings({
                 </label>
                 <input
                   type="text"
+                  name="store_shopee_open_app_id"
+                  autoComplete="off"
+                  data-lpignore="true"
                   value={storeShopeeAppId}
                   onChange={(e) => setStoreShopeeAppId(e.target.value)}
                   placeholder="Ex: 18364201389"
@@ -651,6 +777,9 @@ export function LojistaStoreSettings({
                 <div className="relative">
                   <input
                     type={showShopeeSecret ? 'text' : 'password'}
+                    name="store_shopee_open_secret"
+                    autoComplete="new-password"
+                    data-lpignore="true"
                     value={storeShopeeSecret}
                     onChange={(e) => setStoreShopeeSecret(e.target.value)}
                     placeholder="••••••••••••••••••••••••••••••••"

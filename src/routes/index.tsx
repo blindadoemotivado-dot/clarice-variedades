@@ -427,15 +427,17 @@ function Storefront() {
               : 'Esta vitrine está passando por manutenção ou atualização de plano. Para falar com o suporte ou reativar o acesso, entre em contato abaixo.'}
           </p>
           <div className="mt-6 flex flex-col gap-3">
-            <a
-              href={store.whatsappVipUrl || (store.slug === 'clarice' ? "https://chat.whatsapp.com/IXxtNFu9ZppJkYFx1Jdk7o" : "#")}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400 transition"
-            >
-              <MessageCircle className="h-4 w-4" />
-              Falar com o Suporte
-            </a>
+            {(store.whatsappVipUrl || store.slug === 'clarice') && (
+              <a
+                href={store.whatsappVipUrl || 'https://chat.whatsapp.com/IXxtNFu9ZppJkYFx1Jdk7o'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400 transition"
+              >
+                <MessageCircle className="h-4 w-4" />
+                Falar com o Suporte
+              </a>
+            )}
             <a
               href="/admin"
               className="text-xs font-semibold text-slate-500 hover:text-slate-300 transition"
@@ -535,7 +537,7 @@ function Storefront() {
                     {getStoreInitials(store.nomeLoja)}
                   </div>
                 )}
-                <span className="text-sm sm:text-base md:text-xl font-extrabold tracking-tight text-foreground whitespace-nowrap">
+                <span className="text-sm sm:text-base md:text-xl font-extrabold tracking-tight text-foreground truncate">
                   {store.nomeLoja}
                 </span>
                 <BadgeCheck className="h-4 w-4 shrink-0 text-ml sm:h-5 sm:w-5" aria-label="Loja verificada" />
@@ -584,14 +586,14 @@ function Storefront() {
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="Buscar achadinhos..."
                 aria-label="Buscar produtos"
-                className="h-10 w-full rounded-full border border-border bg-muted pl-9 pr-28 text-sm outline-none focus:bg-card focus:ring-2 focus:ring-ml"
+                className="h-10 w-full rounded-full border border-border bg-muted pl-9 pr-[154px] text-sm outline-none focus:bg-card focus:ring-2 focus:ring-ml"
               />
               {query && (
                 <button
                   type="button"
                   onClick={clearAiSearch}
                   aria-label="Limpar busca"
-                  className="absolute right-[108px] top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  className="absolute right-[124px] top-1/2 -translate-y-1/2 p-1.5 text-muted-foreground hover:text-foreground"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -641,7 +643,7 @@ function Storefront() {
           }}
           storeName={store.nomeLoja}
           mascoteUrl={store.heroMascoteUrl}
-          bannerUrl={store.heroMascoteUrl}
+          bannerUrl={store.bannerUrl || store.heroMascoteUrl}
           logoUrl={store.logoUrl}
           vipUrl={store.whatsappVipUrl || (store.slug === 'clarice' ? 'https://chat.whatsapp.com/IXxtNFu9ZppJkYFx1Jdk7o' : undefined)}
           accentColor={store.corDestaque}
@@ -826,7 +828,7 @@ function Storefront() {
           )}
 
           {/* Filtros em Pílulas com Fixação Sticky e Indicador Visual de Deslize */}
-          <div className="sticky top-[132px] md:top-[88px] z-20 -mx-3 mb-5 px-3 py-2 bg-background/95 backdrop-blur-md border-b border-border/40 sm:static sm:border-none sm:bg-transparent sm:p-0">
+          <div className="sticky top-[158px] md:top-[88px] z-20 -mx-3 mb-5 px-3 py-2 bg-background/95 backdrop-blur-md border-b border-border/40 sm:static sm:border-none sm:bg-transparent sm:p-0">
             <div className="relative">
               <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1 pr-8">
                 {FILTERS.map((filter) => (

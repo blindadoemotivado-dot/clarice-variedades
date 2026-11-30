@@ -8,7 +8,7 @@ export function SplashScreen() {
     // Evita repetição na mesma sessão (navegações internas e recargas)
     try {
       const seen = sessionStorage.getItem('clarice_splash_seen');
-      if (seen) return;
+      if (seen) return undefined;
 
       sessionStorage.setItem('clarice_splash_seen', 'true');
       setShouldRender(true);

@@ -147,19 +147,19 @@ export function DealsCarousel({
                     onClick={() => onToggleFavorite(p.id)}
                     aria-label={isFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
                     className={cn(
-                      'flex h-6 w-6 items-center justify-center rounded-full border border-border bg-card/90 shadow-2xs backdrop-blur-xs transition',
+                      'flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card/90 shadow-2xs backdrop-blur-xs transition',
                       isFavorite ? 'text-destructive bg-destructive/10' : 'text-muted-foreground hover:text-destructive'
                     )}
                   >
-                    <Heart className={cn('h-3 w-3', isFavorite && 'fill-current')} />
+                    <Heart className={cn('h-3.5 w-3.5', isFavorite && 'fill-current')} />
                   </button>
                   <button
                     type="button"
                     onClick={() => copyText(buildWhatsAppCopy(p), 'Oferta copiada!')}
                     aria-label="Copiar link"
-                    className="flex h-6 w-6 items-center justify-center rounded-full border border-border bg-card/90 shadow-2xs backdrop-blur-xs text-muted-foreground hover:text-emerald-600 transition"
+                    className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card/90 shadow-2xs backdrop-blur-xs text-muted-foreground hover:text-emerald-600 transition"
                   >
-                    <Share2 className="h-3 w-3" />
+                    <Share2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>

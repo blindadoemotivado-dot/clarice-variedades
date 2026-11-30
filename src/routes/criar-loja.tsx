@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
 import {
   AlertCircle,
   Check,
@@ -27,6 +27,7 @@ import {
   type LojaAfiliado,
 } from '@/types/tenant';
 import { cn } from '@/lib/utils';
+import { trackClick } from '@/lib/trackClick';
 
 export const Route = createFileRoute('/criar-loja')({
   head: () => ({
@@ -111,7 +112,7 @@ export function CriarLojaPage() {
   const [slugStatus, setSlugStatus] = useState<'idle' | 'checking' | 'available' | 'unavailable'>('idle');
 
   // Bloco 3 — Escolha seu plano
-  const [plano, setPlano] = useState<SubscriptionPlan>('pro');
+  const [plano, setPlano] = useState<SubscriptionPlan>('start');
   const [expandedPlans, setExpandedPlans] = useState<Record<SubscriptionPlan, boolean>>({
     start: false,
     pro: false,
@@ -125,6 +126,30 @@ export function CriarLojaPage() {
   const [submitting, setSubmitting] = useState(false);
   const [successStore, setSuccessStore] = useState<LojaAfiliado | null>(null);
   const [paymentUrl, setPaymentUrl] = useState<string>('');
+  const engagedStepsRef = useRef<Record<string, boolean>>({});
+  const pageViewTrackedRef = useRef(false);
+
+  // Rastreia visualização inicial da página /criar-loja
+  useEffect(() => {
+    if (pageViewTrackedRef.current) return;
+    pageViewTrackedRef.current = true;
+    trackClick({
+      evento: 'page_view_criar_loja',
+      rotulo: 'Entrada /criar-loja',
+      plano,
+    });
+  }, []);
+
+  const trackStepOnce = (stepKey: string, rotulo: string) => {
+    if (engagedStepsRef.current[stepKey]) return;
+    engagedStepsRef.current[stepKey] = true;
+    trackClick({
+      evento: 'step_engagement',
+      rotulo,
+      plano,
+      metadata: { step: stepKey },
+    });
+  };
 
   // Auto-geração e validação de slug
   useEffect(() => {
@@ -148,8 +173,13 @@ export function CriarLojaPage() {
 
     setSlugStatus('checking');
     const timer = setTimeout(async () => {
-      const isAvailable = await checkSlugAvailable(slug);
-      setSlugStatus(isAvailable ? 'available' : 'unavailable');
+      try {
+        const isAvailable = await checkSlugAvailable(slug);
+        setSlugStatus(isAvailable ? 'available' : 'unavailable');
+      } catch (err) {
+        console.warn('[criar-loja] Erro ao verificar slug:', err);
+        setSlugStatus('idle');
+      }
     }, 400);
 
     return () => clearTimeout(timer);
@@ -234,7 +264,6 @@ export function CriarLojaPage() {
         loja_slug: created.slug,
         nome: nome.trim(),
         email: email.trim().toLowerCase(),
-        password: password.trim(),
         cpfCnpj: cpfCnpj.replace(/\D/g, ''),
         whatsapp: whatsapp.replace(/\D/g, ''),
         plano,
@@ -252,7 +281,7 @@ export function CriarLojaPage() {
     }
   };
 
-  const currentPlan = PLAN_OPTIONS.find((p) => p.id === plano) || PLAN_OPTIONS[1];
+  const currentPlan = PLAN_OPTIONS.find((p) => p.id === plano) || PLAN_OPTIONS[0];
 
   // =========================================================================
   // TELA DE CONFIRMAÇÃO PÓS-CADASTRO
@@ -286,9 +315,9 @@ export function CriarLojaPage() {
               <span className="text-zinc-400">E-mail de Acesso:</span>
               <span className="font-mono text-zinc-200">{successStore.ownerEmail}</span>
             </div>
-            <div className="flex justify-between items-center">
-              <span className="text-zinc-400">Endereço da Vitrine:</span>
-              <span className="font-bold text-yellow-400 font-mono">clariceachadinhos.vercel.app/?loja={successStore.slug}</span>
+            <div className="flex justify-between items-start gap-2">
+              <span className="text-zinc-400 shrink-0">Endereço da Vitrine:</span>
+              <span className="font-bold text-yellow-400 font-mono break-all min-w-0 text-right">clariceachadinhos.vercel.app/?loja={successStore.slug}</span>
             </div>
           </div>
 
@@ -360,6 +389,13 @@ export function CriarLojaPage() {
 
           <a
             href="/admin"
+            onClick={() =>
+              trackClick({
+                evento: 'click_ja_tenho_loja',
+                rotulo: 'Já tenho loja? Entrar',
+                plano,
+              })
+            }
             className="text-xs sm:text-sm font-medium text-zinc-400 hover:text-white transition"
           >
             Já tenho loja? <span className="text-yellow-400 font-bold underline">Entrar</span>
@@ -398,7 +434,10 @@ export function CriarLojaPage() {
         {/* Formulário com id="criar-loja-form" */}
         <form id="criar-loja-form" onSubmit={handleSubmit} className="space-y-6">
           {/* Bloco 1 — Seus dados */}
-          <div className="rounded-3xl border border-zinc-800 bg-zinc-900 p-5 sm:p-7 shadow-xl space-y-4">
+          <div
+            onFocusCapture={() => trackStepOnce('step_1_dados', '1. Seus dados')}
+            className="rounded-3xl border border-zinc-800 bg-zinc-900 p-5 sm:p-7 shadow-xl space-y-4"
+          >
             <h2 className="text-base sm:text-lg font-bold text-white border-b border-zinc-800 pb-3">
               1. Seus dados
             </h2>
@@ -483,7 +522,10 @@ export function CriarLojaPage() {
           </div>
 
           {/* Bloco 2 — Sua loja */}
-          <div className="rounded-3xl border border-zinc-800 bg-zinc-900 p-5 sm:p-7 shadow-xl space-y-4">
+          <div
+            onFocusCapture={() => trackStepOnce('step_2_loja', '2. Sua loja')}
+            className="rounded-3xl border border-zinc-800 bg-zinc-900 p-5 sm:p-7 shadow-xl space-y-4"
+          >
             <h2 className="text-base sm:text-lg font-bold text-white border-b border-zinc-800 pb-3">
               2. Sua loja
             </h2>
@@ -568,7 +610,7 @@ export function CriarLojaPage() {
             </div>
           </div>
 
-          {/* Bloco 3 — Escolha seu plano (Recolhíveis, Pro pré-selecionado) */}
+          {/* Bloco 3 — Escolha seu plano (Recolhíveis, Start pré-selecionado) */}
           <div className="rounded-3xl border border-zinc-800 bg-zinc-900 p-5 sm:p-7 shadow-xl space-y-4">
             <div className="border-b border-zinc-800 pb-3">
               <h2 className="text-base sm:text-lg font-bold text-white">
@@ -587,7 +629,14 @@ export function CriarLojaPage() {
                 return (
                   <div
                     key={plan.id}
-                    onClick={() => setPlano(plan.id)}
+                    onClick={() => {
+                      setPlano(plan.id);
+                      trackClick({
+                        evento: 'select_plano',
+                        rotulo: `${plan.name} R$ ${plan.value}`,
+                        plano: plan.id,
+                      });
+                    }}
                     className={cn(
                       'relative rounded-2xl border p-4 sm:p-5 cursor-pointer transition select-none',
                       isSelected
@@ -634,10 +683,17 @@ export function CriarLojaPage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          const nextExpanded = !isExpanded;
                           setExpandedPlans((prev) => ({
                             ...prev,
-                            [plan.id]: !prev[plan.id],
+                            [plan.id]: nextExpanded,
                           }));
+                          trackClick({
+                            evento: 'toggle_plano_detalhes',
+                            rotulo: `${nextExpanded ? 'Ver tudo' : 'Ver menos'} - ${plan.name} R$ ${plan.value}`,
+                            plano: plan.id,
+                            metadata: { action: nextExpanded ? 'expand' : 'collapse' },
+                          });
                         }}
                         className="flex items-center gap-1.5 text-xs font-bold text-yellow-400 hover:underline cursor-pointer"
                       >
@@ -667,7 +723,10 @@ export function CriarLojaPage() {
           </div>
 
           {/* Bloco 4 — CPF ou CNPJ (somente no final) */}
-          <div className="rounded-3xl border border-zinc-800 bg-zinc-900 p-5 sm:p-7 shadow-xl space-y-4">
+          <div
+            onFocusCapture={() => trackStepOnce('step_4_cpf_cnpj', '4. Emissão da assinatura (CPF ou CNPJ)')}
+            className="rounded-3xl border border-zinc-800 bg-zinc-900 p-5 sm:p-7 shadow-xl space-y-4"
+          >
             <h2 className="text-base sm:text-lg font-bold text-white border-b border-zinc-800 pb-3">
               4. Emissão da assinatura
             </h2>
@@ -719,6 +778,34 @@ export function CriarLojaPage() {
             type="submit"
             form="criar-loja-form"
             disabled={submitting || slugStatus === 'unavailable'}
+            onClick={() => {
+              const missingFields =
+                !nome.trim() ||
+                !whatsapp.trim() ||
+                !email.trim() ||
+                !password.trim() ||
+                !nomeLoja.trim() ||
+                !slug.trim() ||
+                !cpfCnpj.trim();
+              const shortPassword = password.trim().length < 8;
+              const slugUnavailable = slugStatus === 'unavailable';
+              const formValid = !missingFields && !shortPassword && !slugUnavailable;
+              trackClick({
+                evento: 'click_criar_minha_loja',
+                rotulo: `Criar minha loja · ${currentPlan.name} R$ ${currentPlan.value}`,
+                plano,
+                metadata: {
+                  formValid,
+                  error: missingFields
+                    ? 'missing_fields'
+                    : shortPassword
+                      ? 'short_password'
+                      : slugUnavailable
+                        ? 'slug_unavailable'
+                        : null,
+                },
+              });
+            }}
             className="w-full sm:w-auto sm:min-w-[300px] h-14 rounded-2xl bg-yellow-400 hover:bg-yellow-300 text-zinc-950 font-black text-base flex items-center justify-center gap-2 shadow-lg shadow-yellow-400/20 active:scale-[0.98] transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {submitting ? (

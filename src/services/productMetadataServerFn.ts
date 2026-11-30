@@ -80,7 +80,10 @@ export async function extractProductMetadata(
   }
 
   try {
-    const isMeliLa = currentUrl.includes('meli.la') || currentUrl.includes('/sec/');
+    const isMeliLa =
+      currentUrl.includes('meli.la') ||
+      currentUrl.includes('/sec/') ||
+      currentUrl.includes('/social/');
     const isShopee = currentUrl.includes('shopee') || currentUrl.includes('shp.ee');
     const marketplace: 'mercadolivre' | 'shopee' = isShopee ? 'shopee' : 'mercadolivre';
     let resolvedUrl = currentUrl;
@@ -130,7 +133,7 @@ export async function extractProductMetadata(
       }
     }
 
-    // 2. Para links encurtados da Shopee ou ML, resolve o primeiro salto
+    // 2. Para links encurtados da Shopee (1 salto para obter itemId) ou ML (até 5 saltos para URL real)
     if (
       currentUrl.includes('s.shopee.com.br') ||
       currentUrl.includes('shp.ee') ||
@@ -138,16 +141,24 @@ export async function extractProductMetadata(
       currentUrl.includes('/sec/')
     ) {
       try {
-        const manualRes = await fetch(currentUrl, {
-          redirect: 'manual',
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          },
-        });
-        const loc = manualRes.headers.get('location');
-        if (loc) {
-          resolvedUrl = loc.startsWith('http') ? loc : new URL(loc, currentUrl).toString();
+        const maxHops = isShopee ? 1 : 5;
+        let hopUrl = currentUrl;
+        for (let hop = 0; hop < maxHops; hop++) {
+          const manualRes = await fetch(hopUrl, {
+            redirect: 'manual',
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            },
+          });
+          const loc = manualRes.headers.get('location');
+          if (!loc) break;
+          const nextUrl = loc.startsWith('http') ? loc : new URL(loc, hopUrl).toString();
+          resolvedUrl = nextUrl;
+          hopUrl = nextUrl;
+          if (!isShopee && /MLB-?\d{6,14}/i.test(nextUrl) && !nextUrl.includes('/sec/')) {
+            break;
+          }
         }
       } catch {
         // ignore
@@ -155,9 +166,9 @@ export async function extractProductMetadata(
     }
 
     // 3. Fetch inicial inteligente:
-    // Para meli.la e links /sec/, o User-Agent desktop segue a cadeia completa de redirects para a página /social/
-    // Para Shopee, o link direto com WhatsApp UA entrega o HTML SSR com título e foto oficial
-    const targetFetchUrl = currentUrl;
+    // Para Shopee, mantém currentUrl (s.shopee.com.br com WhatsApp UA entrega HTML SSR com título e foto).
+    // Para ML, usa resolvedUrl quando disponível.
+    const targetFetchUrl = isShopee ? currentUrl : (resolvedUrl || currentUrl);
     const primaryUa = isMeliLa
       ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
       : 'WhatsApp/2.23.20.76 I';
@@ -219,9 +230,39 @@ export async function extractProductMetadata(
       : undefined;
     let extractedImage: string | undefined = undefined;
 
-    // 4. Se for Mercado Livre, tenta consultar a API Pública Oficial do ML se houver MLB ID
+    // 4. Se for Mercado Livre, tenta seguir link de produto dentro de páginas /social/ e consultar a API Pública Oficial do ML
     if (!isShopee) {
-      const mlbMatchFull = (resolvedUrl + ' ' + currentUrl + ' ' + html.slice(0, 10000)).match(/MLB-?([0-9]{8,14})/i);
+      if (resolvedUrl.includes('/social/') && html) {
+        const innerProductMatch = html.match(
+          /https?:\/\/(?:produto\.|www\.)?mercadolivre\.com\.br\/[^\s"'<>\\]*MLB-?\d{6,14}[^\s"'<>\\]*/i
+        );
+        if (innerProductMatch?.[0]) {
+          try {
+            const innerUrl = innerProductMatch[0].replace(/\\u002F/gi, '/');
+            const innerRes = await fetch(innerUrl, {
+              method: 'GET',
+              redirect: 'follow',
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8',
+              },
+            });
+            if (innerRes.ok) {
+              const innerHtml = await innerRes.text();
+              if (innerHtml.length > 1000 && !innerHtml.includes('account-verification')) {
+                html = innerHtml;
+                resolvedUrl = innerRes.url || innerUrl;
+              }
+            }
+          } catch {
+            // ignore inner fetch failure
+          }
+        }
+      }
+
+      const mlbMatchFull = (resolvedUrl + ' ' + currentUrl + ' ' + html).match(/MLB-?([0-9]{8,14})/i);
       if (mlbMatchFull && mlbMatchFull[1]) {
         const mlbId = mlbMatchFull[1];
         try {

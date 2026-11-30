@@ -50,13 +50,14 @@ describe('CriarLojaPage (/criar-loja)', () => {
     expect(screen.queryByText(/Plataforma Multi-Tenant/i)).not.toBeInTheDocument();
   });
 
-  it('pre-selects Pro plan by default and shows accordion for extras', () => {
+  it('pre-selects Start plan by default, keeps Mais escolhido badge on Pro, and shows accordion for extras', () => {
     render(<CriarLojaPage />);
 
     expect(screen.getByText('Mais escolhido')).toBeInTheDocument();
+    expect(screen.getByText(/Start · R\$ 67\/mês/i)).toBeInTheDocument();
 
-    // Check fixed button shows R$ 117/mês by default
-    const submitBtn = screen.getByRole('button', { name: /Criar minha loja · R\$ 117\/mês/i });
+    // Check fixed button shows R$ 67/mês by default
+    const submitBtn = screen.getByRole('button', { name: /Criar minha loja · R\$ 67\/mês/i });
     expect(submitBtn).toBeInTheDocument();
 
     // Initially extras are collapsed
@@ -76,21 +77,31 @@ describe('CriarLojaPage (/criar-loja)', () => {
     expect(screen.queryByText('Histórico de ofertas enviadas')).not.toBeInTheDocument();
   });
 
-  it('updates plan selection when clicking Start or Advanced', () => {
+  it('updates plan selection when clicking Pro, Advanced or Start', () => {
     render(<CriarLojaPage />);
 
-    const startPlan = screen.getByText('Start');
-    fireEvent.click(startPlan);
+    const proPlan = screen.getByText('Pro');
+    fireEvent.click(proPlan);
 
+    expect(screen.getByText(/Pro · R\$ 117\/mês/i)).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: /Criar minha loja · R\$ 67\/mês/i })
+      screen.getByRole('button', { name: /Criar minha loja · R\$ 117\/mês/i })
     ).toBeInTheDocument();
 
     const advPlan = screen.getByText('Advanced');
     fireEvent.click(advPlan);
 
+    expect(screen.getByText(/Advanced · R\$ 197\/mês/i)).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /Criar minha loja · R\$ 197\/mês/i })
+    ).toBeInTheDocument();
+
+    const startPlan = screen.getByText('Start');
+    fireEvent.click(startPlan);
+
+    expect(screen.getByText(/Start · R\$ 67\/mês/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Criar minha loja · R\$ 67\/mês/i })
     ).toBeInTheDocument();
   });
 
@@ -139,7 +150,7 @@ describe('CriarLojaPage (/criar-loja)', () => {
       id: 'store-123',
       slug: 'achadinhos-da-maria',
       nomeLoja: 'Achadinhos da Maria',
-      plano: 'pro' as const,
+      plano: 'start' as const,
       statusAssinatura: 'pendente' as const,
       ownerEmail: 'maria@gmail.com',
       corPrimaria: '#0F172A',
@@ -183,7 +194,7 @@ describe('CriarLojaPage (/criar-loja)', () => {
           slug: 'achadinhos-da-maria',
           ownerEmail: 'maria@gmail.com',
           ownerPassword: 'senhaForte123',
-          plano: 'pro',
+          plano: 'start',
           statusAssinatura: 'pendente',
         })
       );
@@ -191,7 +202,7 @@ describe('CriarLojaPage (/criar-loja)', () => {
         expect.objectContaining({
           loja_slug: 'achadinhos-da-maria',
           email: 'maria@gmail.com',
-          plano: 'pro',
+          plano: 'start',
         })
       );
     });

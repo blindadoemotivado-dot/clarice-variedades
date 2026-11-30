@@ -1,5 +1,6 @@
 import { createServerFn } from '@tanstack/react-start';
 import { createClient } from '@supabase/supabase-js';
+import { requireSuperAdminAuth } from './serverAuth';
 
 export interface CreateTutorialUploadUrlResult {
   success: boolean;
@@ -15,18 +16,16 @@ export interface SaveTutorialResult {
   error?: string;
 }
 
-// Chave administrativa Service Role oficial para operações de backend seguras
-const DEFAULT_SERVICE_ROLE_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR1eHZwemVjaXd4Z3hobWNycHJ0Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5NDk5NjY2MSwiZXhwIjoyMTEwNTcyNjYxfQ.62yQ_MWEcDL3kmU_sdC4hLQuUQYECZn63wnm3HjJ7uE';
-
 export function getSupabaseAdmin() {
   const supabaseUrl =
     process.env.VITE_SUPABASE_URL ||
     process.env.SUPABASE_URL ||
     'https://tuxvpzeciwxgxhmcrprt.supabase.co';
-  const supabaseKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    DEFAULT_SERVICE_ROLE_KEY;
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!supabaseKey) {
+    throw new Error('SUPABASE_SERVICE_ROLE_KEY não configurada no servidor.');
+  }
 
   return createClient(supabaseUrl, supabaseKey, {
     auth: { persistSession: false },
@@ -149,8 +148,13 @@ export async function saveTutorialVideoConfig(
  * Server Function RPC para TanStack Start
  */
 export const createTutorialUploadUrlServerFn = createServerFn({ method: 'POST' })
-  .validator((d: { lessonId: string; fileName: string; mimeType?: string }) => d)
+  .validator((d: { lessonId: string; fileName: string; mimeType?: string; authToken?: string }) => d)
   .handler(async (ctx): Promise<CreateTutorialUploadUrlResult> => {
+    try {
+      await requireSuperAdminAuth(ctx.data.authToken);
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Não autorizado.' };
+    }
     return generateTutorialUploadUrl(ctx.data.lessonId, ctx.data.fileName);
   });
 
@@ -158,7 +162,12 @@ export const createTutorialUploadUrlServerFn = createServerFn({ method: 'POST' }
  * Server Function RPC para salvar tutoriais no TanStack Start
  */
 export const saveTutorialVideoServerFn = createServerFn({ method: 'POST' })
-  .validator((d: { id: string; videoUrl: string | null }) => d)
+  .validator((d: { id: string; videoUrl: string | null; authToken?: string }) => d)
   .handler(async (ctx): Promise<SaveTutorialResult> => {
+    try {
+      await requireSuperAdminAuth(ctx.data.authToken);
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Não autorizado.' };
+    }
     return saveTutorialVideoConfig(ctx.data.id, ctx.data.videoUrl);
   });

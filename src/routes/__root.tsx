@@ -86,11 +86,11 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
             Limpar sessão & Recarregar
           </button>
         </div>
-        {error?.message && (
+        {(error as { message?: string })?.message && (
           <details className="mt-4 text-left text-xs text-muted-foreground bg-muted/40 p-2.5 rounded-lg border border-border">
             <summary className="cursor-pointer font-medium hover:text-foreground">Detalhes técnicos</summary>
             <pre className="mt-1.5 whitespace-pre-wrap font-mono text-[11px] overflow-auto max-h-32 text-red-500/90">
-              {error.message}
+              {(error as { message?: string }).message}
             </pre>
           </details>
         )}
