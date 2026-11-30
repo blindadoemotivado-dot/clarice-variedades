@@ -66,6 +66,56 @@ function cleanTitle(raw: string): string {
     .trim();
 }
 
+let mlTokenCache: { token: string; expiresAt: number } | null = null;
+
+export function clearMercadoLibreTokenCacheForTests() {
+  mlTokenCache = null;
+}
+
+/**
+ * Obtém e cacheia token OAuth client_credentials do Mercado Livre quando ML_CLIENT_ID e ML_CLIENT_SECRET estão configurados.
+ */
+export async function getMercadoLibreAccessToken(): Promise<string | undefined> {
+  const clientId = process.env['ML_CLIENT_ID']?.trim();
+  const clientSecret = process.env['ML_CLIENT_SECRET']?.trim();
+  if (!clientId || !clientSecret) return undefined;
+
+  if (mlTokenCache && mlTokenCache.expiresAt > Date.now() + 60_000) {
+    return mlTokenCache.token;
+  }
+
+  try {
+    const body = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: clientId,
+      client_secret: clientSecret,
+    });
+    const tokenRes = await fetch('https://api.mercadolibre.com/oauth/token', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: body.toString(),
+      signal: AbortSignal.timeout(4000),
+    });
+
+    if (!tokenRes.ok) return undefined;
+    const data = await tokenRes.json();
+    if (data?.access_token) {
+      const ttlMs = (Number(data.expires_in) || 21600) * 1000;
+      mlTokenCache = {
+        token: String(data.access_token),
+        expiresAt: Date.now() + ttlMs,
+      };
+      return mlTokenCache.token;
+    }
+  } catch {
+    // Fallback para chamada pública sem token
+  }
+  return undefined;
+}
+
 /**
  * Função de extração pura para obter metadados reais (título, preço e foto).
  * Poka-Yoke: NUNCA preenche preços ou fotos com dados falsos/mockados (zero Unsplash / zero 79.90).
@@ -230,55 +280,154 @@ export async function extractProductMetadata(
       : undefined;
     let extractedImage: string | undefined = undefined;
 
-    // 4. Se for Mercado Livre, tenta seguir link de produto dentro de páginas /social/ e consultar a API Pública Oficial do ML
+    // 4. Se for Mercado Livre, resolve links /social/ e consulta a API Oficial JSON (api.mercadolibre.com)
     if (!isShopee) {
       if (resolvedUrl.includes('/social/') && html) {
         const innerProductMatch = html.match(
-          /https?:\/\/(?:produto\.|www\.)?mercadolivre\.com\.br\/[^\s"'<>\\]*MLB-?\d{6,14}[^\s"'<>\\]*/i
+          /https?:\/\/(?:produto\.|www\.)?mercadolivre\.com\.br\/[^\s"'<>\\]*(?:\/p\/MLB\d{6,14}|MLB-?\d{6,14})[^\s"'<>\\]*/i
         );
         if (innerProductMatch?.[0]) {
-          try {
-            const innerUrl = innerProductMatch[0].replace(/\\u002F/gi, '/');
-            const innerRes = await fetch(innerUrl, {
-              method: 'GET',
-              redirect: 'follow',
-              headers: {
-                'User-Agent':
-                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-                Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8',
-              },
-            });
-            if (innerRes.ok) {
-              const innerHtml = await innerRes.text();
-              if (innerHtml.length > 1000 && !innerHtml.includes('account-verification')) {
-                html = innerHtml;
-                resolvedUrl = innerRes.url || innerUrl;
+          const innerUrl = innerProductMatch[0].replace(/\\u002F/gi, '/');
+          resolvedUrl = innerUrl;
+          if (!/\/p\/MLB\d+/i.test(innerUrl) && !/MLB-?\d+/i.test(innerUrl)) {
+            try {
+              const innerRes = await fetch(innerUrl, {
+                method: 'GET',
+                redirect: 'follow',
+                headers: {
+                  'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                  'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8',
+                },
+              });
+              if (innerRes.ok) {
+                const innerHtml = await innerRes.text();
+                if (innerHtml.length > 1000 && !innerHtml.includes('account-verification')) {
+                  html = innerHtml;
+                  resolvedUrl = innerRes.url || innerUrl;
+                }
               }
+            } catch {
+              // ignore inner fetch failure
             }
-          } catch {
-            // ignore inner fetch failure
           }
         }
       }
 
-      const mlbMatchFull = (resolvedUrl + ' ' + currentUrl + ' ' + html).match(/MLB-?([0-9]{8,14})/i);
-      if (mlbMatchFull && mlbMatchFull[1]) {
-        const mlbId = mlbMatchFull[1];
+      const mlToken = await getMercadoLibreAccessToken();
+      const mlHeaders: Record<string, string> = {
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0',
+      };
+      if (mlToken) {
+        mlHeaders['Authorization'] = `Bearer ${mlToken}`;
+      }
+
+      const combinedSource = `${resolvedUrl} ${currentUrl} ${html}`;
+
+      // 4a. Página de catálogo (/p/MLB...)
+      const catalogMatch = combinedSource.match(/\/p\/(MLB\d{6,14})/i);
+      const catalogProductId = catalogMatch?.[1]?.toUpperCase();
+      if (catalogProductId) {
         try {
-          const apiRes = await fetch(`https://api.mercadolibre.com/items/MLB${mlbId}`, {
-            headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
-            signal: AbortSignal.timeout(2500),
+          const prodRes = await fetch(`https://api.mercadolibre.com/products/${catalogProductId}`, {
+            headers: mlHeaders,
+            signal: AbortSignal.timeout(3500),
           });
-          if (apiRes.ok) {
-            const item = await apiRes.json();
-            if (item.title && !extractedTitle) extractedTitle = cleanTitle(item.title);
-            if (item.price && !extractedPrice) extractedPrice = normalizePrice(item.price);
-            if (item.original_price && !originalPrice) originalPrice = normalizePrice(item.original_price);
-            if (item.pictures?.[0]?.secure_url && !extractedImage) extractedImage = item.pictures[0].secure_url;
+          if (prodRes.ok) {
+            const prod = await prodRes.json();
+            if (prod.name && !extractedTitle) extractedTitle = cleanTitle(String(prod.name));
+            const prodPic = prod.pictures?.[0]?.secure_url || prod.pictures?.[0]?.url;
+            if (prodPic && !extractedImage) extractedImage = String(prodPic);
+            if (prod.buy_box_winner?.price && !extractedPrice) {
+              extractedPrice = normalizePrice(prod.buy_box_winner.price);
+            }
+            if (prod.buy_box_winner?.original_price && !originalPrice) {
+              originalPrice = normalizePrice(prod.buy_box_winner.original_price);
+            }
+
+            if (!extractedPrice && prod.buy_box_winner?.item_id) {
+              try {
+                const winnerRes = await fetch(
+                  `https://api.mercadolibre.com/items/${prod.buy_box_winner.item_id}`,
+                  { headers: mlHeaders, signal: AbortSignal.timeout(3000) }
+                );
+                if (winnerRes.ok) {
+                  const winnerItem = await winnerRes.json();
+                  if (winnerItem.price && !extractedPrice) {
+                    extractedPrice = normalizePrice(winnerItem.price);
+                  }
+                  if (winnerItem.original_price && !originalPrice) {
+                    originalPrice = normalizePrice(winnerItem.original_price);
+                  }
+                }
+              } catch {
+                // ignore winner item fetch error
+              }
+            }
           }
         } catch {
-          // ignore API error, continue to HTML layers
+          // ignore catalog product fetch error
+        }
+
+        // Fallback para /products/{id}/items se ainda faltar preço ou imagem
+        if (!extractedPrice || !extractedImage) {
+          try {
+            const itemsRes = await fetch(
+              `https://api.mercadolibre.com/products/${catalogProductId}/items?status=active&limit=1`,
+              { headers: mlHeaders, signal: AbortSignal.timeout(3500) }
+            );
+            if (itemsRes.ok) {
+              const itemsData = await itemsRes.json();
+              const firstItem = Array.isArray(itemsData?.results)
+                ? itemsData.results[0]
+                : Array.isArray(itemsData)
+                  ? itemsData[0]
+                  : null;
+              if (firstItem) {
+                if (firstItem.title && !extractedTitle) extractedTitle = cleanTitle(String(firstItem.title));
+                if (firstItem.price && !extractedPrice) extractedPrice = normalizePrice(firstItem.price);
+                if (firstItem.original_price && !originalPrice) {
+                  originalPrice = normalizePrice(firstItem.original_price);
+                }
+                const firstImg =
+                  firstItem.pictures?.[0]?.secure_url ||
+                  firstItem.pictures?.[0]?.url ||
+                  (firstItem.thumbnail ? String(firstItem.thumbnail).replace(/-I\.jpg$/i, '-O.jpg') : undefined);
+                if (firstImg && !extractedImage) extractedImage = firstImg;
+              }
+            }
+          } catch {
+            // ignore catalog items fallback error
+          }
+        }
+      }
+
+      // 4b. Anúncio direto (MLB...)
+      if (!extractedTitle || !extractedPrice || !extractedImage) {
+        const mlbMatchFull = combinedSource.match(/MLB-?([0-9]{8,14})/i);
+        const itemId = mlbMatchFull?.[1] ? `MLB${mlbMatchFull[1]}` : undefined;
+        if (itemId && itemId !== catalogProductId) {
+          try {
+            const apiRes = await fetch(`https://api.mercadolibre.com/items/${itemId}`, {
+              headers: mlHeaders,
+              signal: AbortSignal.timeout(3500),
+            });
+            if (apiRes.ok) {
+              const item = await apiRes.json();
+              if (item.title && !extractedTitle) extractedTitle = cleanTitle(item.title);
+              if (item.price && !extractedPrice) extractedPrice = normalizePrice(item.price);
+              if (item.original_price && !originalPrice) originalPrice = normalizePrice(item.original_price);
+              const itemImg =
+                item.pictures?.[0]?.secure_url ||
+                item.pictures?.[0]?.url ||
+                (item.thumbnail ? String(item.thumbnail).replace(/-I\.jpg$/i, '-O.jpg') : undefined);
+              if (itemImg && !extractedImage) extractedImage = itemImg;
+            }
+          } catch {
+            // ignore API error, continue to HTML layers
+          }
         }
       }
     }

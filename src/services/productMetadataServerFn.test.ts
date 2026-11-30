@@ -1,6 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
-import { extractProductMetadata, decodeHtmlEntities } from './productMetadataServerFn';
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import {
+  extractProductMetadata,
+  decodeHtmlEntities,
+  clearMercadoLibreTokenCacheForTests,
+} from './productMetadataServerFn';
 import * as shopeeOpenApi from './shopeeOpenApi';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  delete process.env['ML_CLIENT_ID'];
+  delete process.env['ML_CLIENT_SECRET'];
+  clearMercadoLibreTokenCacheForTests();
+});
 
 describe('extractProductMetadata', () => {
   it('decodes HTML entities correctly', () => {
@@ -93,5 +104,120 @@ describe('extractProductMetadata', () => {
     const res = await extractProductMetadata('');
     expect(res.success).toBe(false);
     expect(res.error).toBeDefined();
+  });
+
+  it('extracts Mercado Livre direct item (MLB...) via official JSON API and upgrades thumbnail', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('api.mercadolibre.com/items/MLB1234567890')) {
+        return new Response(
+          JSON.stringify({
+            id: 'MLB1234567890',
+            title: 'Air Fryer Mondial 4L Preta',
+            price: 299.9,
+            original_price: 449.9,
+            thumbnail: 'http://http2.mlstatic.com/D_12345-MLB-I.jpg',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 403 });
+    });
+
+    const res = await extractProductMetadata(
+      'https://produto.mercadolivre.com.br/MLB-1234567890-air-fryer'
+    );
+
+    expect(res.success).toBe(true);
+    expect(res.marketplace).toBe('mercadolivre');
+    expect(res.title).toBe('Air Fryer Mondial 4L Preta');
+    expect(res.currentPrice).toBe('299,90');
+    expect(res.originalPrice).toBe('449,90');
+    expect(res.imageUrl).toBe('http://http2.mlstatic.com/D_12345-MLB-O.jpg');
+    expect(res.partial).toBe(false);
+    fetchSpy.mockRestore();
+  });
+
+  it('extracts Mercado Livre catalog product (/p/MLB...) via products API and /items fallback', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === 'https://api.mercadolibre.com/products/MLB19876543') {
+        return new Response(
+          JSON.stringify({
+            id: 'MLB19876543',
+            name: 'Escova Secadora Britania Soft Bec02',
+            pictures: [{ url: 'https://http2.mlstatic.com/D_NQ_NP_999-O.jpg' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://api.mercadolibre.com/products/MLB19876543/items')) {
+        return new Response(
+          JSON.stringify({
+            results: [{ price: 149.9, original_price: 199.9 }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 403 });
+    });
+
+    const res = await extractProductMetadata(
+      'https://www.mercadolivre.com.br/escova-secadora/p/MLB19876543'
+    );
+
+    expect(res.success).toBe(true);
+    expect(res.title).toBe('Escova Secadora Britania Soft Bec02');
+    expect(res.currentPrice).toBe('149,90');
+    expect(res.originalPrice).toBe('199,90');
+    expect(res.imageUrl).toBe('https://http2.mlstatic.com/D_NQ_NP_999-O.jpg');
+    expect(res.partial).toBe(false);
+    fetchSpy.mockRestore();
+  });
+
+  it('uses OAuth client_credentials token for /social/zizicabral links when ML_CLIENT_ID and ML_CLIENT_SECRET are configured', async () => {
+    process.env['ML_CLIENT_ID'] = 'test-client-id';
+    process.env['ML_CLIENT_SECRET'] = 'test-client-secret';
+
+    let seenAuthHeader: string | null = null;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === 'https://www.mercadolivre.com.br/social/zizicabral') {
+        return new Response(
+          '<html><body><a href="https://www.mercadolivre.com.br/produto-teste/p/MLB55544433">Ver</a></body></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } }
+        );
+      }
+      if (url === 'https://api.mercadolibre.com/oauth/token') {
+        return new Response(
+          JSON.stringify({ access_token: 'APP_USR_MOCK_TOKEN', expires_in: 21600 }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://api.mercadolibre.com/products/MLB55544433') {
+        seenAuthHeader = (init?.headers as Record<string, string>)?.['Authorization'] ?? null;
+        return new Response(
+          JSON.stringify({
+            id: 'MLB55544433',
+            name: 'Kit Organizador Cozinha Zizi',
+            pictures: [{ url: 'https://http2.mlstatic.com/D_NQ_NP_555-O.jpg' }],
+            buy_box_winner: { price: 89.9, original_price: 119.9 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const res = await extractProductMetadata('https://www.mercadolivre.com.br/social/zizicabral');
+
+    expect(seenAuthHeader).toBe('Bearer APP_USR_MOCK_TOKEN');
+    expect(res.success).toBe(true);
+    expect(res.title).toBe('Kit Organizador Cozinha Zizi');
+    expect(res.currentPrice).toBe('89,90');
+    expect(res.originalPrice).toBe('119,90');
+    expect(res.imageUrl).toBe('https://http2.mlstatic.com/D_NQ_NP_555-O.jpg');
+    expect(res.partial).toBe(false);
+    fetchSpy.mockRestore();
   });
 });

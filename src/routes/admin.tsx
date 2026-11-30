@@ -992,15 +992,15 @@ export function AdminRoutePage() {
 
         if (res.partial && !effectivePrice) {
           const warnMsg =
-            res.warning ||
-            (res.marketplace === 'shopee'
-              ? '⚠️ A Shopee bloqueou a leitura automática de preço deste link. Confira o título e foto extraídos e preencha o preço manualmente.'
-              : '⚠️ O Mercado Livre bloqueou a leitura automática de preço deste link. Confira os dados e preencha manualmente.');
+            res.marketplace === 'shopee'
+              ? (res.warning ||
+                'ℹ️ Preenchimento rápido: confira o título/imagem e informe o preço abaixo. Seu link de afiliado já está pronto para salvar.')
+              : 'ℹ️ Preenchimento rápido: confira ou complete título, preço e imagem abaixo. Seu link de afiliado já está pronto para salvar.';
           setExtractionWarning(warnMsg);
           if (res.imageUrl) {
-            toast.warning('Título e foto extraídos! Preencha o preço manualmente.');
+            toast.info('Título e foto preenchidos! Informe o preço para salvar.');
           } else {
-            toast.warning('Título extraído! Preencha o preço e envie uma foto.');
+            toast.info('Link pronto! Complete título, preço e imagem abaixo.');
           }
           setTimeout(() => {
             const priceInput = document.getElementById('product-current-price-input');
@@ -1056,18 +1056,18 @@ export function AdminRoutePage() {
         }
         if (!existingCurrentPrice) {
           const warnMsg =
-            '⚠️ O Mercado Livre bloqueou a leitura automática de preço e foto deste link. Preencha os dados manualmente.';
+            'ℹ️ Preenchimento rápido: confira ou complete título, preço e imagem abaixo. Seu link de afiliado já está pronto para salvar.';
           setExtractionWarning(warnMsg);
-          toast.warning('Link detectado. Preencha o preço e a imagem manualmente.');
+          toast.info('Link do Mercado Livre pronto! Complete os campos abaixo para salvar.');
         }
       } else {
         toast.info('URL detectada. Preencha os campos abaixo.');
       }
     } catch {
       setExtractionWarning(
-        '⚠️ Não foi possível extrair dados automaticamente. Preencha os campos manualmente ou use o botão Enviar Foto.'
+        'ℹ️ Preenchimento rápido: complete título, preço e imagem abaixo (URL ou upload). Seu link de afiliado já está pronto para salvar.'
       );
-      toast.error('Não foi possível extrair dados automaticamente. Preencha os campos abaixo.');
+      toast.info('Link pronto! Complete título, preço e imagem abaixo para salvar.');
     } finally {
       setIsFetchingOg(false);
       setDetailsOpen(true);
