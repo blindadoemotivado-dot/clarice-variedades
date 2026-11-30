@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { DEFAULT_CLARICE_STORE, type LojaAfiliado } from '@/types/tenant';
-import { fetchStoreBySlug, fetchStoreByDomain } from '@/services/tenantService';
+import { resolvePublicStore } from '@/services/tenantService';
 
 export function useTenant(preferredSlug?: string) {
+  const [notFound, setNotFound] = useState(false);
   const [store, setStore] = useState<LojaAfiliado>(() => {
     const slug =
       preferredSlug ||
@@ -50,30 +51,12 @@ export function useTenant(preferredSlug?: string) {
           ? new URLSearchParams(window.location.search).get('loja')?.trim().toLowerCase()
           : undefined);
 
-      if (targetSlug && targetSlug !== 'clarice') {
-        try {
-          return await fetchStoreBySlug(targetSlug);
-        } catch {
-          return {
-            id: `tenant-${targetSlug}`,
-            slug: targetSlug,
-            nomeLoja: targetSlug === 'loja-demo' ? 'Achadinhos Demo FCIA' : targetSlug,
-            subtitulo: '',
-            corPrimaria: '#0F172A',
-            corDestaque: '#FFE600',
-            logoUrl: undefined,
-            heroMascoteUrl: undefined,
-            bannerUrl: undefined,
-            whatsappVipUrl: '',
-            instagramUrl: '',
-            plano: 'start',
-            statusAssinatura: 'ativo',
-          };
-        }
+      if (targetSlug) {
+        return await resolvePublicStore({ slug: targetSlug });
       }
 
       if (typeof window === 'undefined') {
-        return DEFAULT_CLARICE_STORE;
+        return { store: DEFAULT_CLARICE_STORE, notFound: false };
       }
 
       const hostname = window.location.hostname.toLowerCase();
@@ -83,25 +66,23 @@ export function useTenant(preferredSlug?: string) {
         hostname.endsWith('.vercel.app') ||
         hostname.includes('lovableproject.com');
 
-      // 2. Tentar resolver por domínio customizado primeiro (se não for domínio interno)
-      if (!isInternalDomain) {
-        try {
-          const storeByDomain = await fetchStoreByDomain(hostname);
-          if (storeByDomain) return storeByDomain;
-        } catch {
-          // segue para busca por slug
-        }
-      }
-
-      // 3. Padrão: Loja oficial 'clarice'
-      return await fetchStoreBySlug('clarice');
+      return await resolvePublicStore({
+        domain: !isInternalDomain ? hostname : undefined,
+      });
     }
 
+    setNotFound(false);
     resolveTenant()
       .then((resolved) => {
         if (active) {
-          setStore(resolved);
-          setLoading(false);
+          if (resolved.notFound || !resolved.store) {
+            setNotFound(true);
+            setLoading(false);
+          } else {
+            setNotFound(false);
+            setStore(resolved.store);
+            setLoading(false);
+          }
         }
       })
       .catch(() => {
@@ -141,5 +122,6 @@ export function useTenant(preferredSlug?: string) {
     store,
     loading,
     isSuspended,
+    notFound,
   };
 }

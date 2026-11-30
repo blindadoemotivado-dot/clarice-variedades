@@ -124,6 +124,85 @@ export function mapRowToStore(row: any): LojaAfiliado {
   };
 }
 
+export interface ResolvePublicStoreResult {
+  store: LojaAfiliado | null;
+  notFound: boolean;
+}
+
+/**
+ * Resolve de forma determinística a loja pública por slug (?loja= / /loja/:slug) ou domínio customizado.
+ * Proibido fallback silencioso para 'clarice' quando um slug explícito não existe no banco.
+ */
+export async function resolvePublicStore(params: {
+  slug?: string;
+  domain?: string;
+}): Promise<ResolvePublicStoreResult> {
+  const cleanSlug = params.slug?.trim().toLowerCase();
+  const cleanDomain = params.domain?.trim().toLowerCase();
+
+  if (cleanSlug) {
+    if (cleanSlug === 'clarice') {
+      const clariceStore = await fetchStoreBySlug('clarice');
+      return { store: clariceStore, notFound: false };
+    }
+
+    const localStores = getLocalStores();
+    const matchedLocal = localStores.find((s) => s.slug === cleanSlug);
+
+    if (!isSupabaseConfigured) {
+      return matchedLocal
+        ? { store: matchedLocal, notFound: false }
+        : { store: null, notFound: true };
+    }
+
+    try {
+      const srvRes = await fetchPublicStoreServerFn({ data: { slug: cleanSlug } });
+      if (srvRes?.success && srvRes.store) {
+        const store = mapRowToStore(srvRes.store);
+        saveLocalStores([...localStores.filter((s) => s.slug !== cleanSlug), store]);
+        return { store, notFound: false };
+      }
+    } catch {
+      // fallback para consulta direta
+    }
+
+    for (const table of ['v_lojas_publicas', 'lojas_afiliados'] as const) {
+      try {
+        const { data, error } = await supabase
+          .from(table)
+          .select(PUBLIC_STORE_COLUMNS)
+          .eq('slug', cleanSlug)
+          .maybeSingle();
+
+        if (!error) {
+          if (data) {
+            const store = mapRowToStore(data);
+            saveLocalStores([...localStores.filter((s) => s.slug !== cleanSlug), store]);
+            return { store, notFound: false };
+          }
+          return { store: null, notFound: true };
+        }
+      } catch {
+        // tenta próxima tabela
+      }
+    }
+
+    return matchedLocal
+      ? { store: matchedLocal, notFound: false }
+      : { store: null, notFound: true };
+  }
+
+  if (cleanDomain) {
+    const storeByDomain = await fetchStoreByDomain(cleanDomain);
+    if (storeByDomain) {
+      return { store: storeByDomain, notFound: false };
+    }
+  }
+
+  const defaultStore = await fetchStoreBySlug('clarice');
+  return { store: defaultStore, notFound: false };
+}
+
 export async function fetchStoreBySlug(slug: string = 'clarice'): Promise<LojaAfiliado> {
   const cleanSlug = (slug || 'clarice').trim().toLowerCase();
   const localStores = getLocalStores();

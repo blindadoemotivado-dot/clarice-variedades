@@ -233,14 +233,18 @@ export function AdminRoutePage() {
   const [selectedStoreFilter, setSelectedStoreFilter] = useState<string>('todos');
   const [clickSummary, setClickSummary] = useState<ClickEventsSummary | null>(null);
   const [loadingClickSummary, setLoadingClickSummary] = useState(false);
+  const [impersonatedStore, setImpersonatedStore] = useState<LojaAfiliado | null>(null);
 
-  // Loja ativa para personalização e disparador (Matriz Clarice para Super Admin, loja parceira para Lojista ou Modo Suporte)
+  // Loja ativa unificada (Lojista logado OU Modo Suporte Super Admin OU Matriz Clarice)
   const activeStore = useMemo(() => {
     if (userRole === 'lojista' && loggedStore) {
       return loggedStore;
     }
+    if (impersonatedStore) {
+      return impersonatedStore;
+    }
     return stores.find((s) => s.slug === 'clarice') || DEFAULT_CLARICE_STORE;
-  }, [userRole, loggedStore, stores]);
+  }, [userRole, loggedStore, impersonatedStore, stores]);
 
   // Gestão de Vídeos Tutoriais da Clarice (Super Admin)
   const [adminTutorials, setAdminTutorials] = useState<TutorialLesson[]>([]);
@@ -258,7 +262,6 @@ export function AdminRoutePage() {
   // Alternância rápida entre Painel Super Admin e Painel Clarice
   const [isSwitchedToClarice, setIsSwitchedToClarice] = useState(false);
   const [visibleAdminCount, setVisibleAdminCount] = useState(16);
-  const [impersonatedStore, setImpersonatedStore] = useState<LojaAfiliado | null>(null);
   const [drawerStore, setDrawerStore] = useState<LojaAfiliado | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -1128,13 +1131,18 @@ export function AdminRoutePage() {
         ? loggedStore.slug
         : impersonatedStore?.slug || (selectedStoreFilter === 'todos' ? 'clarice' : selectedStoreFilter);
 
-    const activeStore =
+    const targetStore =
       userRole === 'lojista' && loggedStore
         ? loggedStore
         : impersonatedStore || stores.find((s) => s.slug === assignedLojaSlug);
 
+    if (!targetStore?.id || !assignedLojaSlug) {
+      toast.error('Nenhuma loja ativa identificada para salvar o produto. Recarregue o painel.');
+      return;
+    }
+
     // Aplica injeção de rastreamento permanente de afiliado
-    const tracking = applyStoreAffiliateTracking(productAffiliateUrl.trim(), activeStore);
+    const tracking = applyStoreAffiliateTracking(productAffiliateUrl.trim(), targetStore);
     const finalAffiliateUrl = tracking.finalUrl || productAffiliateUrl.trim();
 
     // Trava de limite de produtos para plano do lojista
@@ -1270,13 +1278,16 @@ export function AdminRoutePage() {
       }
     }
 
-    // Atualiza estado local e exibe confirmação somente após gravação confirmada
+    // Atualiza estado local, força refetch sincronizado e exibe confirmação após gravação confirmada
     if (editingProductId) {
       c.update(savedProduct);
       toast.success('Produto atualizado com sucesso!');
     } else {
       c.add([savedProduct]);
       toast.success('Produto cadastrado com sucesso!');
+    }
+    if (isSupabaseConfigured) {
+      c.fetchCatalog().catch(() => { });
     }
 
     // Limpa formulário

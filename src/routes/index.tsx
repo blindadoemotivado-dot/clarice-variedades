@@ -244,10 +244,10 @@ function AiSearchPanel({
   );
 }
 
-function Storefront() {
+export function Storefront() {
   const search = Route.useSearch();
   const searchSlug = search.loja?.toLowerCase();
-  const { store, isSuspended, loading: tenantLoading } = useTenant(searchSlug);
+  const { store, isSuspended, notFound, loading: tenantLoading } = useTenant(searchSlug);
   const c = useCatalog(store.slug);
   const [settings] = useStoreSettings();
   const [query, setQuery] = useState('');
@@ -408,6 +408,38 @@ function Storefront() {
     setAiLoading(false);
     setQuery('');
   };
+
+  if (notFound && !tenantLoading) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#0F172A] px-4 text-center text-white">
+        <div className="mx-auto max-w-md rounded-3xl border border-slate-800 bg-slate-900/90 p-8 shadow-2xl">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-800 text-slate-300 font-black text-xl">
+            404
+          </div>
+          <h1 className="text-xl font-black tracking-tight sm:text-2xl">
+            Loja não encontrada
+          </h1>
+          <p className="mt-3 text-sm text-slate-400 leading-relaxed">
+            O endereço informado não corresponde a nenhuma vitrine ativa. Verifique o link digitado ou crie sua própria loja.
+          </p>
+          <div className="mt-6 flex flex-col gap-2.5">
+            <a
+              href="/criar-loja"
+              className="inline-flex w-full items-center justify-center rounded-xl bg-yellow-400 px-4 py-3 text-sm font-black text-slate-950 hover:bg-yellow-300 transition"
+            >
+              Criar minha loja
+            </a>
+            <a
+              href="/"
+              className="text-xs font-semibold text-slate-400 hover:text-white transition"
+            >
+              Ir para a página inicial
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (isSuspended) {
     return (
@@ -1048,7 +1080,9 @@ function Storefront() {
 
         {/* Assinatura Oficial FCIA */}
         <div className="mt-4 pt-3 border-t border-border/40 text-[11px] text-muted-foreground/80">
-          <p>© 2026 Clarice Achadinhos · Tecnologia FCIA — Profº Fernando Cabral</p>
+          <p className="text-xs text-muted-foreground">
+            © 2026 {store.slug === 'clarice' ? 'Clarice Achadinhos' : store.nomeLoja} · Tecnologia FCIA — Profº Fernando Cabral
+          </p>
         </div>
       </footer>
 
