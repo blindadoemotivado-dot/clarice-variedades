@@ -1122,16 +1122,16 @@ export function AdminRoutePage() {
         ? extractMlbId(productAffiliateUrl) || `MLB-${Date.now().toString().slice(-8)}`
         : `SHP-${Date.now().toString().slice(-8)}`;
 
-    // Destina o produto estritamente à loja do lojista se for lojista assinante
+    // Destina o produto estritamente à loja do lojista se for lojista assinante, ou à loja em Modo Suporte
     const assignedLojaSlug =
       userRole === 'lojista' && loggedStore
         ? loggedStore.slug
-        : (selectedStoreFilter === 'todos' ? 'clarice' : selectedStoreFilter);
+        : impersonatedStore?.slug || (selectedStoreFilter === 'todos' ? 'clarice' : selectedStoreFilter);
 
     const activeStore =
       userRole === 'lojista' && loggedStore
         ? loggedStore
-        : stores.find((s) => s.slug === assignedLojaSlug);
+        : impersonatedStore || stores.find((s) => s.slug === assignedLojaSlug);
 
     // Aplica injeção de rastreamento permanente de afiliado
     const tracking = applyStoreAffiliateTracking(productAffiliateUrl.trim(), activeStore);
@@ -1175,16 +1175,9 @@ export function AdminRoutePage() {
       lojaSlug: assignedLojaSlug,
     };
 
-    // Atualiza estado local
-    if (editingProductId) {
-      c.update(newProduct);
-      toast.success('Produto atualizado com sucesso!');
-    } else {
-      c.add([newProduct]);
-      toast.success('Produto cadastrado com sucesso!');
-    }
+    let savedProduct = newProduct;
 
-    // Persiste no Supabase (via Server Function autenticada quando há token, respeitando limite do plano no backend)
+    // Persiste no Supabase PRIMEIRO — nunca exibe sucesso ou limpa o formulário antes da confirmação real do banco
     if (isSupabaseConfigured) {
       try {
         const payload = {
@@ -1224,23 +1217,24 @@ export function AdminRoutePage() {
 
           if (!srvRes?.success) {
             toast.error(`Erro ao salvar no banco: ${srvRes?.error || 'Falha no servidor.'}`);
-          } else {
-            if (!editingProductId && srvRes.id && srvRes.id !== newProduct.id) {
-              c.update({ ...newProduct, id: srvRes.id });
-            }
-            await recordProductAuditServerFn({
-              data: {
-                lojaSlug: newProduct.lojaSlug,
-                actorRole: userRole,
-                actorEmail: userRole === 'super_admin' ? 'super_admin@clarice.com' : (loggedStore?.ownerEmail || undefined),
-                action: editingProductId ? 'PRODUTO_EDITADO' : 'PRODUTO_CRIADO',
-                entityId: srvRes.id || editingProductId || newProduct.id,
-                entityTitle: newProduct.title,
-                payload: { product: newProduct },
-                authToken,
-              },
-            }).catch(() => { });
+            return;
           }
+
+          if (!editingProductId && srvRes.id && srvRes.id !== newProduct.id) {
+            savedProduct = { ...newProduct, id: srvRes.id };
+          }
+          await recordProductAuditServerFn({
+            data: {
+              lojaSlug: newProduct.lojaSlug,
+              actorRole: userRole,
+              actorEmail: userRole === 'super_admin' ? 'super_admin@clarice.com' : (loggedStore?.ownerEmail || undefined),
+              action: editingProductId ? 'PRODUTO_EDITADO' : 'PRODUTO_CRIADO',
+              entityId: srvRes.id || editingProductId || newProduct.id,
+              entityTitle: newProduct.title,
+              payload: { product: savedProduct },
+              authToken,
+            },
+          }).catch(() => { });
         } else if (editingProductId) {
           const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(editingProductId);
           let updateQuery = supabase.from('produtos_clarice').update(payload);
@@ -1249,22 +1243,40 @@ export function AdminRoutePage() {
           if (updErr) {
             console.warn('[Admin] Erro ao atualizar no Supabase:', updErr.message);
             toast.error(`Erro ao salvar no banco: ${updErr.message}`);
+            return;
           }
         } else {
           const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(newProduct.id);
           const insertPayload = isUuid ? { id: newProduct.id, ...payload } : payload;
           const { data: inserted, error: insErr } = await supabase.from('produtos_clarice').insert(insertPayload).select('id').single();
-          if (inserted?.id && inserted.id !== newProduct.id) {
-            c.update({ ...newProduct, id: inserted.id });
+          if (insErr || !inserted?.id) {
+            const errMsg = insErr?.message || 'Não foi possível confirmar a gravação no banco.';
+            console.warn('[Admin] Erro ao inserir no Supabase:', errMsg);
+            toast.error(
+              errMsg.toLowerCase().includes('row-level security') || errMsg.toLowerCase().includes('permission')
+                ? 'Sessão de segurança expirada. Saia e faça login novamente para salvar.'
+                : `Erro ao salvar no banco: ${errMsg}`
+            );
+            return;
           }
-          if (insErr) {
-            console.warn('[Admin] Aviso ao inserir no Supabase:', insErr.message);
-            toast.error(`Aviso banco: ${insErr.message}`);
+          if (inserted.id !== newProduct.id) {
+            savedProduct = { ...newProduct, id: inserted.id };
           }
         }
-      } catch (err) {
-        console.warn('Aviso ao sincronizar produto no Supabase:', err);
+      } catch (err: any) {
+        console.warn('Erro ao sincronizar produto no Supabase:', err);
+        toast.error(`Erro ao salvar produto: ${err?.message || 'Falha de conexão com o banco.'}`);
+        return;
       }
+    }
+
+    // Atualiza estado local e exibe confirmação somente após gravação confirmada
+    if (editingProductId) {
+      c.update(savedProduct);
+      toast.success('Produto atualizado com sucesso!');
+    } else {
+      c.add([savedProduct]);
+      toast.success('Produto cadastrado com sucesso!');
     }
 
     // Limpa formulário

@@ -224,14 +224,22 @@ export async function extractProductMetadata(
       : 'WhatsApp/2.23.20.76 I';
 
     try {
+      const fetchHeaders: Record<string, string> = {
+        'User-Agent': primaryUa,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+      };
+      if (!primaryUa.includes('WhatsApp')) {
+        fetchHeaders['Sec-Fetch-Dest'] = 'document';
+        fetchHeaders['Sec-Fetch-Mode'] = 'navigate';
+        fetchHeaders['Sec-Fetch-Site'] = 'none';
+        fetchHeaders['Sec-Fetch-User'] = '?1';
+        fetchHeaders['Upgrade-Insecure-Requests'] = '1';
+      }
       const res = await fetch(targetFetchUrl, {
         method: 'GET',
         redirect: 'follow',
-        headers: {
-          'User-Agent': primaryUa,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8',
-        },
+        headers: fetchHeaders,
       });
       if (res.url && res.url !== currentUrl && resolvedUrl === currentUrl) {
         resolvedUrl = res.url;
@@ -571,7 +579,20 @@ export async function extractProductMetadata(
           }
         }
         if (!extractedTitle) {
-          extractedTitle = cleanTitle(rawOgTitle);
+          const cleanedOg = cleanTitle(rawOgTitle);
+          if (cleanedOg && !/^mercado\s*liv[re]e$/i.test(cleanedOg)) {
+            extractedTitle = cleanedOg;
+          }
+        }
+      }
+
+      if (!extractedTitle) {
+        const titleTagMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+        if (titleTagMatch?.[1]) {
+          const cleanedTag = cleanTitle(titleTagMatch[1]);
+          if (cleanedTag && !/^mercado\s*liv[re]e$/i.test(cleanedTag)) {
+            extractedTitle = cleanedTag;
+          }
         }
       }
     }
