@@ -1058,19 +1058,19 @@ export const lojistaSaveProductServerFn = createServerFn({ method: 'POST' })
       query = isUuid
         ? query.eq('id', editingProductId)
         : query.eq('mlb_id', editingProductId);
-      const { error } = await query.eq('loja_slug', cleanSlug);
-      if (error) return { success: false, error: error.message };
-      return { success: true, id: editingProductId };
+      const { data: updated, error } = await query.eq('loja_slug', cleanSlug).select('*').single();
+      if (error || !updated) return { success: false, error: error?.message || 'Produto não encontrado para atualização.' };
+      return { success: true, id: updated.id, product: updated };
     }
 
     const { data: inserted, error } = await supabaseAdmin
       .from('produtos_clarice')
       .insert({ ...payload, loja_slug: cleanSlug })
-      .select('id')
+      .select('*')
       .single();
 
-    if (error) return { success: false, error: error.message };
-    return { success: true, id: inserted?.id };
+    if (error || !inserted?.id) return { success: false, error: error?.message || 'Falha ao inserir produto no banco.' };
+    return { success: true, id: inserted.id, product: inserted };
   });
 
 /**

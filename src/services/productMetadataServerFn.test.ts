@@ -220,4 +220,27 @@ describe('extractProductMetadata', () => {
     expect(res.partial).toBe(false);
     fetchSpy.mockRestore();
   });
+
+  it('never returns generic "Mercado Livre" title and falls back to clean slug title with partial: true when blocked', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('api.mercadolibre.com')) {
+        return new Response(JSON.stringify({ message: 'PolicyAgent', status: 403 }), { status: 403 });
+      }
+      return new Response(
+        '<html><head><title>Mercado Livre</title><meta property="og:title" content="Mercado Livre" /></head><body>account-verification</body></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } }
+      );
+    });
+
+    const res = await extractProductMetadata(
+      'https://www.mercadolivre.com.br/smartphone-motorola-edge-70-fusion-5g-fifa-world-cup-collection/p/MLB44556677?polycard_client=rec'
+    );
+
+    expect(res.success).toBe(true);
+    expect(res.title).toBe('Smartphone Motorola Edge 70 Fusion 5g Fifa World Cup Collection');
+    expect(res.title).not.toBe('Mercado Livre');
+    expect(res.partial).toBe(true);
+    fetchSpy.mockRestore();
+  });
 });

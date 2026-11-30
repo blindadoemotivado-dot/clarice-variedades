@@ -57,14 +57,23 @@ export function decodeHtmlEntities(raw: string): string {
     });
 }
 
+function isGenericMarketplaceTitle(title: string): boolean {
+  const t = (title || '').trim();
+  if (t.length < 3) return true;
+  return /^(?:mercado\s*liv[re]e|mercado\s*libre|shopee(?:\s*brasil)?|fa[çc]a\s*login|entre\s*na\s*sua\s*conta|verificação|security\s*check|access\s*denied)$/i.test(
+    t
+  );
+}
+
 function cleanTitle(raw: string): string {
   const decoded = decodeHtmlEntities(raw);
-  return decoded
+  const cleaned = decoded
     .replace(/\s*-\s*R\$\s*[\d.,]+.*$/i, '')
     .replace(/\s*\|\s*(Mercado\s*Livre|Shopee|Frete\s*Gr[áa]tis).*$/i, '')
     .replace(/\s*-\s*(Mercado\s*Livre|Shopee).*$/i, '')
     .replace(/\s*\.\.\.$/, '')
     .trim();
+  return isGenericMarketplaceTitle(cleaned) ? '' : cleaned;
 }
 
 let mlTokenCache: { token: string; expiresAt: number } | null = null;
@@ -616,18 +625,26 @@ export async function extractProductMetadata(
             }
           }
         } else {
+          const catalogSlugMatch = u.match(/mercadolivre\.com(?:\.br)?\/([a-z0-9-]+)\/p\/MLB\d+/i);
+          if (catalogSlugMatch?.[1]) {
+            const rawSlug = decodeURIComponent(catalogSlugMatch[1]).replace(/[-_]+/g, ' ').trim();
+            if (rawSlug) {
+              extractedTitle = cleanTitle(rawSlug.replace(/\b\w/g, (c) => c.toUpperCase()));
+              if (extractedTitle) break;
+            }
+          }
           const mlSlugMatch = u.match(/MLB-?\d+-([a-zA-Z0-9_-]+)/i);
           if (mlSlugMatch?.[1]) {
             const rawSlug = decodeURIComponent(mlSlugMatch[1]).replace(/[-_]+/g, ' ').trim();
             if (rawSlug) {
               extractedTitle = cleanTitle(rawSlug.replace(/\b\w/g, (c) => c.toUpperCase()));
-              break;
+              if (extractedTitle) break;
             }
           }
           const mlPathSlug = u.split('/').find((s) => /[a-z]-[a-z]/i.test(s) && !/MLB/i.test(s));
           if (mlPathSlug) {
             extractedTitle = cleanTitle(mlPathSlug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
-            break;
+            if (extractedTitle) break;
           }
         }
       }

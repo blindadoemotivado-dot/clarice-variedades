@@ -1117,8 +1117,8 @@ export function AdminRoutePage() {
   const handleSaveProduct = async (e: FormEvent) => {
     e.preventDefault();
 
-    if (!productTitle.trim()) {
-      toast.error('Informe o título do produto.');
+    if (!productTitle.trim() || /^mercado\s*liv[re]e$/i.test(productTitle.trim())) {
+      toast.error('Informe um título válido para o produto (não pode ser vazio ou apenas "Mercado Livre").');
       return;
     }
     if (!productAffiliateUrl.trim()) {
@@ -1128,7 +1128,11 @@ export function AdminRoutePage() {
 
     const curPrice = parseFloat(productCurrentPrice.replace(',', '.')) || 0;
     if (curPrice <= 0) {
-      toast.error('Informe o preço atual do produto antes de publicar');
+      toast.error('Informe o preço atual do produto antes de publicar.');
+      return;
+    }
+    if (!productImageUrl.trim()) {
+      toast.error('Informe a URL da imagem ou envie uma foto do produto.');
       return;
     }
     const origPrice = parseFloat(productOriginalPrice.replace(',', '.')) || curPrice;
@@ -1304,7 +1308,7 @@ export function AdminRoutePage() {
       toast.success('Produto atualizado com sucesso!');
     } else {
       c.add([savedProduct]);
-      toast.success('Produto cadastrado com sucesso!');
+      toast.success('Produto publicado na vitrine!');
     }
     if (isSupabaseConfigured) {
       c.fetchCatalog().catch(() => { });
@@ -2041,7 +2045,6 @@ export function AdminRoutePage() {
                           value={productAffiliateUrl}
                           onChange={(e) => {
                             const val = e.target.value;
-                            setProductAffiliateUrl(val);
                             if (
                               val.includes('shopee.com') ||
                               val.includes('s.shopee.com.br') ||
@@ -2053,8 +2056,33 @@ export function AdminRoutePage() {
                                 val.includes('por ') ||
                                 val.includes('\n')
                               ) {
+                                setProductAffiliateUrl(val);
                                 handleProcessPastedText(val);
+                                return;
                               }
+                            }
+                            const norm = normalizeAffiliateProductUrl(val, {
+                              matt_word: activeStore?.mlAffiliateTag,
+                              matt_tool: activeStore?.mlMattTool,
+                            });
+                            if (
+                              (norm.status === 'auto_converted_pc' || norm.status === 'shopee_pc_clean') &&
+                              norm.url !== val
+                            ) {
+                              setProductAffiliateUrl(norm.url);
+                            } else {
+                              setProductAffiliateUrl(val);
+                            }
+                          }}
+                          onBlur={() => {
+                            const trimmed = productAffiliateUrl.trim();
+                            if (!trimmed) return;
+                            const norm = normalizeAffiliateProductUrl(trimmed, {
+                              matt_word: activeStore?.mlAffiliateTag,
+                              matt_tool: activeStore?.mlMattTool,
+                            });
+                            if (norm.url && norm.url !== trimmed) {
+                              setProductAffiliateUrl(norm.url);
                             }
                           }}
                           onPaste={(e) => {
@@ -2606,7 +2634,7 @@ export function AdminRoutePage() {
                   </div>
                 </div>
 
-                {c.isSyncing && c.products.filter((p) => p.lojaSlug === (loggedStore?.slug || 'clarice')).length === 0 ? (
+                {c.isSyncing && c.products.filter((p) => p.lojaSlug === activeStore.slug).length === 0 ? (
                   <div className="space-y-2.5 py-2" aria-label="Carregando produtos">
                     {Array.from({ length: 4 }).map((_, idx) => (
                       <div
@@ -2621,7 +2649,7 @@ export function AdminRoutePage() {
                       </div>
                     ))}
                   </div>
-                ) : c.products.filter((p) => p.lojaSlug === (loggedStore?.slug || 'clarice')).length === 0 ? (
+                ) : c.products.filter((p) => p.lojaSlug === activeStore.slug).length === 0 ? (
                   <div className="py-12 px-4 text-center rounded-2xl border border-dashed border-slate-800 bg-slate-950/40">
                     <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FFE600]/10 text-[#FFE600] border border-yellow-500/20">
                       <Sparkles className="h-6 w-6" />
