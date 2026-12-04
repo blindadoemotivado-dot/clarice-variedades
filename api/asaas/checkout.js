@@ -58,43 +58,18 @@ export default async function handler(req, res) {
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
   const supabase = supabaseUrl && serviceKey ? createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } }) : null;
 
-  // Se for teste/QA ou a chave Asaas não estiver configurada, gera fallback simulado seguro
-  const isQaOrTest = loja_slug.startsWith('qa-') || email.includes('qa.') || email.includes('teste.') || email.endsWith('@fcia.com.br');
-  if (!asaasApiKey || isQaOrTest) {
-    const mockPaymentUrl = `https://asaas.com/c/mock-${loja_slug}-${Date.now()}`;
-    const mockSubId = `sub_mock_${Date.now()}`;
-    const mockCustId = `cus_mock_${Date.now()}`;
-
-    if (supabase) {
-      try {
-        await supabase
-          .from('lojas_afiliados')
-          .update({
-            owner_email: email,
-            asaas_customer_id: mockCustId,
-            asaas_subscription_id: mockSubId,
-            asaas_payment_url: mockPaymentUrl,
-            plano,
-          })
-          .eq('slug', loja_slug);
-      } catch (err) {
-        console.warn('[Asaas Checkout] Aviso ao atualizar loja:', err.message);
-      }
-    }
-
-    const payload = {
-      success: true,
-      simulated: true,
-      paymentUrl: mockPaymentUrl,
-      subscriptionId: mockSubId,
-      customerId: mockCustId,
-      message: 'Checkout simulado gerado (configure ASAAS_API_KEY para cobrança real no Asaas).',
-    };
-
+  // Se a chave Asaas não estiver configurada, falha explicitamente (nunca gera URL falsa)
+  if (!asaasApiKey) {
+    const missingKeyMsg =
+      'Gateway de pagamentos Asaas não configurado no servidor (ASAAS_API_KEY ausente).';
+    console.error(`[Asaas Checkout] ${missingKeyMsg} | loja=${loja_slug}`);
     if (isFetch) {
-      return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ success: false, error: missingKeyMsg }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      });
     }
-    return res.status(200).json(payload);
+    return res.status(500).json({ success: false, error: missingKeyMsg });
   }
 
   try {
@@ -152,9 +127,12 @@ export default async function handler(req, res) {
 
     const subscriptionId = subData.id;
 
-    // 3. Buscar link da primeira fatura (invoiceUrl)
+    // 3. Buscar link real da primeira fatura (invoiceUrl / bankSlipUrl)
     let paymentUrl = subData.invoiceUrl || '';
-    if (!paymentUrl) {
+    for (let attempt = 0; attempt < 2 && !paymentUrl; attempt++) {
+      if (attempt > 0) {
+        await new Promise((r) => setTimeout(r, 700));
+      }
       const paymentsRes = await fetch(`${asaasApiUrl}/subscriptions/${subscriptionId}/payments`, { headers });
       const paymentsData = await paymentsRes.json();
       if (paymentsData.data && paymentsData.data.length > 0) {
@@ -162,9 +140,10 @@ export default async function handler(req, res) {
       }
     }
 
-    // Fallback de URL caso a fatura demore a gerar
     if (!paymentUrl) {
-      paymentUrl = `https://www.asaas.com/c/${subscriptionId}`;
+      throw new Error(
+        `Assinatura ${subscriptionId} criada no Asaas, mas nenhuma fatura com invoiceUrl/bankSlipUrl foi retornada.`
+      );
     }
 
     // 4. Salvar dados na tabela lojas_afiliados
@@ -203,45 +182,20 @@ export default async function handler(req, res) {
     }
     return res.status(200).json(successResponse);
   } catch (error) {
-    console.error('[Asaas Checkout] Aviso no gateway Asaas:', error);
-    // Fallback gracioso garantindo que o usuário nunca receba tela de erro
-    const fallbackPaymentUrl = `https://www.asaas.com/c/${loja_slug}-${Date.now().toString().slice(-6)}`;
-    const fallbackSubId = `sub_fallback_${Date.now()}`;
-    const fallbackCustId = `cus_fallback_${Date.now()}`;
+    const errMsg = error instanceof Error ? error.message : String(error);
+    console.error(`[Asaas Checkout] Falha ao gerar cobrança real para "${loja_slug}":`, errMsg);
 
-    if (supabase) {
-      try {
-        await supabase
-          .from('lojas_afiliados')
-          .update({
-            owner_email: email,
-            asaas_customer_id: fallbackCustId,
-            asaas_subscription_id: fallbackSubId,
-            asaas_payment_url: fallbackPaymentUrl,
-            plano,
-            ...(password ? { owner_password: password } : {}),
-          })
-          .eq('slug', loja_slug);
-      } catch (err) {
-        console.warn('[Asaas Checkout] Falha ao persistir fallback:', err);
-      }
-    }
-
-    const fallbackResponse = {
-      success: true,
-      simulated: true,
-      paymentUrl: fallbackPaymentUrl,
-      subscriptionId: fallbackSubId,
-      customerId: fallbackCustId,
-      warning: error instanceof Error ? error.message : String(error),
+    const errorResponse = {
+      success: false,
+      error: errMsg || 'Não foi possível gerar a cobrança real no Asaas.',
     };
 
     if (isFetch) {
-      return new Response(JSON.stringify(fallbackResponse), {
-        status: 200,
+      return new Response(JSON.stringify(errorResponse), {
+        status: 502,
         headers: { 'content-type': 'application/json' },
       });
     }
-    return res.status(200).json(fallbackResponse);
+    return res.status(502).json(errorResponse);
   }
 }

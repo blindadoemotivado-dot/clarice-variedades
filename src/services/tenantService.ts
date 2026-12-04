@@ -368,6 +368,9 @@ export async function createStore(input: {
   dominioCustomizado?: string;
   whatsappContato?: string;
   cpfCnpj?: string;
+  asaasCustomerId?: string;
+  asaasSubscriptionId?: string;
+  asaasPaymentUrl?: string;
 }): Promise<LojaAfiliado> {
   const cleanSlug =
     input.slug
@@ -403,6 +406,9 @@ export async function createStore(input: {
     dominioCustomizado: input.dominioCustomizado?.trim().toLowerCase() || '',
     whatsappContato: input.whatsappContato?.trim() || '',
     cpfCnpj: input.cpfCnpj?.trim() || '',
+    asaasCustomerId: input.asaasCustomerId?.trim() || undefined,
+    asaasSubscriptionId: input.asaasSubscriptionId?.trim() || undefined,
+    asaasPaymentUrl: input.asaasPaymentUrl?.trim() || undefined,
     createdAt: new Date().toISOString(),
   };
 
@@ -597,7 +603,14 @@ export async function createAsaasCheckout(payload: {
   cpfCnpj?: string;
   whatsapp?: string;
   plano: SubscriptionPlan;
-}): Promise<{ success: boolean; paymentUrl?: string; error?: string }> {
+}): Promise<{
+  success: boolean;
+  simulated?: boolean;
+  paymentUrl?: string;
+  subscriptionId?: string;
+  customerId?: string;
+  error?: string;
+}> {
   try {
     const res = await fetch('/api/asaas/checkout', {
       method: 'POST',

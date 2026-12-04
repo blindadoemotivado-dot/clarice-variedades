@@ -62,6 +62,7 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { KnownErrorsKedbTab } from '@/components/admin/KnownErrorsKedbTab';
 import { MERCHANT_STORE_SLUG_KEY } from '@/hooks/use-tenant';
+import { hasValidAsaasInvoice, isValidAsaasInvoiceUrl } from '@/utils/asaasUrl';
 import { useCatalog } from '@/hooks/use-catalog';
 import { CATEGORIES, type AffiliateProduct, type Marketplace } from '@/types/product';
 import { uploadStoreImage } from '@/services/storageService';
@@ -355,8 +356,9 @@ export function AdminRoutePage() {
     return getPlanPermissions(loggedStore?.plano);
   }, [loggedStore?.plano]);
 
-  // Assinatura Asaas (Lojista)
+  // Assinatura Asaas (Lojista e Super Admin)
   const [isGeneratingAsaas, setIsGeneratingAsaas] = useState(false);
+  const [retryingAsaasSlug, setRetryingAsaasSlug] = useState<string | null>(null);
 
   // Estados de Upload de Imagens do Produto
   const [uploadingProductImage, setUploadingProductImage] = useState(false);
@@ -1346,7 +1348,7 @@ export function AdminRoutePage() {
         plano: targetPlan,
       });
 
-      if (res.success && res.paymentUrl) {
+      if (res.success && !res.simulated && isValidAsaasInvoiceUrl(res.paymentUrl, loggedStore.slug)) {
         setLoggedStore((prev) =>
           prev ? { ...prev, plano: targetPlan, asaasPaymentUrl: res.paymentUrl } : prev
         );
@@ -1359,6 +1361,48 @@ export function AdminRoutePage() {
       toast.error('Erro na conexão com a API Asaas.');
     } finally {
       setIsGeneratingAsaas(false);
+    }
+  };
+
+  // Gerar/Recriar Cobrança Asaas pelo Super Admin
+  const handleRetryStoreAsaasCheckout = async (targetStore: LojaAfiliado) => {
+    if (!targetStore.ownerEmail) {
+      toast.error('Esta loja não possui e-mail do responsável cadastrado para gerar cobrança.');
+      return;
+    }
+
+    setRetryingAsaasSlug(targetStore.slug);
+    try {
+      const res = await createAsaasCheckout({
+        loja_slug: targetStore.slug,
+        nome: targetStore.nomeLoja,
+        email: targetStore.ownerEmail,
+        cpfCnpj: targetStore.cpfCnpj?.replace(/\D/g, ''),
+        whatsapp: targetStore.whatsappContato?.replace(/\D/g, ''),
+        plano: targetStore.plano,
+      });
+
+      if (res.success && !res.simulated && isValidAsaasInvoiceUrl(res.paymentUrl, targetStore.slug)) {
+        setStores((prev) =>
+          prev.map((item) =>
+            item.slug === targetStore.slug
+              ? {
+                  ...item,
+                  asaasPaymentUrl: res.paymentUrl,
+                  asaasCustomerId: res.customerId || item.asaasCustomerId,
+                  asaasSubscriptionId: res.subscriptionId || item.asaasSubscriptionId,
+                }
+              : item
+          )
+        );
+        toast.success(`Cobrança Asaas gerada para ${targetStore.nomeLoja}!`);
+      } else {
+        toast.error(res.error || 'Falha ao gerar cobrança real no Asaas.');
+      }
+    } catch {
+      toast.error('Erro ao conectar com o gateway Asaas.');
+    } finally {
+      setRetryingAsaasSlug(null);
     }
   };
 
@@ -3126,7 +3170,7 @@ export function AdminRoutePage() {
                               </span>
                             )}
                           </div>
-                          {store.asaasPaymentUrl && (
+                          {hasValidAsaasInvoice(store) && store.asaasPaymentUrl ? (
                             <div className="pt-1">
                               <a
                                 href={store.asaasPaymentUrl}
@@ -3136,6 +3180,10 @@ export function AdminRoutePage() {
                               >
                                 Link de Cobrança Asaas <ExternalLink className="h-3 w-3" />
                               </a>
+                            </div>
+                          ) : (
+                            <div className="pt-1 text-[11px] font-semibold text-amber-400">
+                              Sem fatura válida gerada no Asaas
                             </div>
                           )}
                         </div>
@@ -3245,7 +3293,7 @@ export function AdminRoutePage() {
                               </span>
                             </td>
                             <td className="py-3">
-                              {s.asaasPaymentUrl ? (
+                              {hasValidAsaasInvoice(s) && s.asaasPaymentUrl ? (
                                 <a
                                   href={s.asaasPaymentUrl}
                                   target="_blank"
@@ -3255,7 +3303,19 @@ export function AdminRoutePage() {
                                   Ver Fatura <ExternalLink className="h-3 w-3" />
                                 </a>
                               ) : (
-                                <span className="text-[10px] text-slate-500">Pendente</span>
+                                <div className="flex flex-col items-start gap-1">
+                                  <span className="text-[10px] font-semibold text-amber-400">
+                                    Sem fatura gerada
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={retryingAsaasSlug === s.slug}
+                                    onClick={() => void handleRetryStoreAsaasCheckout(s)}
+                                    className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer disabled:opacity-50"
+                                  >
+                                    {retryingAsaasSlug === s.slug ? 'Gerando...' : 'Gerar Cobrança'}
+                                  </button>
+                                </div>
                               )}
                             </td>
                             <td className="py-3 pr-2 text-right">

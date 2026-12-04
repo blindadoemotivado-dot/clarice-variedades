@@ -217,4 +217,42 @@ describe('CriarLojaPage (/criar-loja)', () => {
       screen.getByText(/Tecnologia FCIA — Profº Fernando Cabral/i)
     ).toBeInTheDocument();
   });
+
+  it('blocks store creation when Asaas checkout fails or returns synthetic URL', async () => {
+    vi.mocked(tenantService.createAsaasCheckout).mockResolvedValueOnce({
+      success: false,
+      error: 'CPF/CNPJ inválido no Asaas',
+    });
+
+    render(<CriarLojaPage />);
+
+    fireEvent.change(screen.getByPlaceholderText('Como você quer ser chamada(o)'), {
+      target: { value: 'Willtech' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('(11) 99999-9999'), {
+      target: { value: '11988887777' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('seuemail@exemplo.com.br'), {
+      target: { value: 'willtech@gmail.com' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Mínimo de 8 caracteres'), {
+      target: { value: 'senhaForte123' },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Ex: Achadinhos da Carol/i), {
+      target: { value: 'Willtech' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('000.000.000-00 ou CNPJ'), {
+      target: { value: '12345678909' },
+    });
+
+    const form = document.getElementById('criar-loja-form') as HTMLFormElement;
+    fireEvent.submit(form);
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('CPF/CNPJ inválido no Asaas');
+    });
+
+    expect(tenantService.createStore).not.toHaveBeenCalled();
+    expect(screen.queryByText('Solicitação de Abertura Recebida!')).not.toBeInTheDocument();
+  });
 });

@@ -21,6 +21,7 @@ import {
   checkSlugAvailable,
   createAsaasCheckout,
 } from '@/services/tenantService';
+import { isValidAsaasInvoiceUrl } from '@/utils/asaasUrl';
 import {
   PLANO_PRICES,
   type SubscriptionPlan,
@@ -246,7 +247,29 @@ export function CriarLojaPage() {
 
     setSubmitting(true);
     try {
-      // 1. Cadastra a loja com status_assinatura = 'pendente'
+      // 1. Dispara e valida a criação real do cliente + assinatura + fatura no Asaas ANTES de criar a loja
+      const checkoutRes = await createAsaasCheckout({
+        loja_slug: slug,
+        nome: nome.trim(),
+        email: email.trim().toLowerCase(),
+        cpfCnpj: cpfCnpj.replace(/\D/g, ''),
+        whatsapp: whatsapp.replace(/\D/g, ''),
+        plano,
+      });
+
+      if (
+        !checkoutRes?.success ||
+        checkoutRes.simulated ||
+        !isValidAsaasInvoiceUrl(checkoutRes.paymentUrl, slug)
+      ) {
+        toast.error(
+          checkoutRes?.error ||
+            'Não foi possível gerar sua fatura no Asaas. Verifique CPF/CNPJ e e-mail ou tente novamente.'
+        );
+        return;
+      }
+
+      // 2. Só grava a loja como pendente após obter um link real válido do Asaas
       const created = await createStore({
         slug,
         nomeLoja: nomeLoja.trim(),
@@ -257,20 +280,12 @@ export function CriarLojaPage() {
         ownerPassword: password.trim(),
         whatsappContato: whatsapp.trim(),
         cpfCnpj: cpfCnpj.trim(),
+        asaasCustomerId: checkoutRes.customerId,
+        asaasSubscriptionId: checkoutRes.subscriptionId,
+        asaasPaymentUrl: checkoutRes.paymentUrl,
       });
 
-      // 2. Dispara a criação do checkout e assinatura no Asaas
-      const checkoutRes = await createAsaasCheckout({
-        loja_slug: created.slug,
-        nome: nome.trim(),
-        email: email.trim().toLowerCase(),
-        cpfCnpj: cpfCnpj.replace(/\D/g, ''),
-        whatsapp: whatsapp.replace(/\D/g, ''),
-        plano,
-      });
-
-      const finalPaymentUrl = checkoutRes.paymentUrl || `https://www.asaas.com/c/${created.slug}`;
-      setPaymentUrl(finalPaymentUrl);
+      setPaymentUrl(checkoutRes.paymentUrl!);
       setSuccessStore(created);
       toast.success('Sua loja foi criada com sucesso! Conclua o pagamento para ativar.');
     } catch (err) {

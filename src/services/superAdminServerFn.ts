@@ -233,6 +233,9 @@ export const createStoreServerFn = createServerFn({ method: 'POST' })
           : null,
       whatsapp_contato: (input.whatsappContato || '').trim() || null,
       cpf_cnpj: (input.cpfCnpj || '').trim() || null,
+      ...(input.asaasCustomerId ? { asaas_customer_id: String(input.asaasCustomerId).trim() } : {}),
+      ...(input.asaasSubscriptionId ? { asaas_subscription_id: String(input.asaasSubscriptionId).trim() } : {}),
+      ...(input.asaasPaymentUrl ? { asaas_payment_url: String(input.asaasPaymentUrl).trim() } : {}),
     };
 
     const { data, error } = await supabaseAdmin
