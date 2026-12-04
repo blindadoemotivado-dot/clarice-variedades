@@ -607,8 +607,13 @@ export async function createAsaasCheckout(payload: {
   success: boolean;
   simulated?: boolean;
   paymentUrl?: string;
+  invoiceUrl?: string;
   subscriptionId?: string;
   customerId?: string;
+  paymentId?: string | null;
+  pixQrCodeImage?: string | null;
+  pixCopyPaste?: string | null;
+  pixExpiresAt?: string | null;
   error?: string;
 }> {
   try {
@@ -621,6 +626,24 @@ export async function createAsaasCheckout(payload: {
   } catch (err) {
     return {
       success: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function checkAsaasPaymentStatus(paymentId: string): Promise<{
+  success: boolean;
+  status?: string;
+  paid: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/asaas/payment-status?paymentId=${encodeURIComponent(paymentId)}`);
+    return await res.json();
+  } catch (err) {
+    return {
+      success: false,
+      paid: false,
       error: err instanceof Error ? err.message : String(err),
     };
   }

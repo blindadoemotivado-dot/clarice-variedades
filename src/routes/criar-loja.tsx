@@ -7,12 +7,15 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   CreditCard,
   ExternalLink,
   Eye,
   EyeOff,
   Loader2,
   Lock,
+  QrCode,
+  RefreshCw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
@@ -20,6 +23,7 @@ import {
   createStore,
   checkSlugAvailable,
   createAsaasCheckout,
+  checkAsaasPaymentStatus,
 } from '@/services/tenantService';
 import { isValidAsaasInvoiceUrl } from '@/utils/asaasUrl';
 import {
@@ -123,10 +127,18 @@ export function CriarLojaPage() {
   // Bloco 4 — CPF ou CNPJ
   const [cpfCnpj, setCpfCnpj] = useState('');
 
-  // Estado de envio e tela de confirmação
+  // Estado de envio e tela de confirmação / Checkout Pix Transparente
   const [submitting, setSubmitting] = useState(false);
   const [successStore, setSuccessStore] = useState<LojaAfiliado | null>(null);
   const [paymentUrl, setPaymentUrl] = useState<string>('');
+  const [paymentId, setPaymentId] = useState<string | null>(null);
+  const [pixQrCodeImage, setPixQrCodeImage] = useState<string | null>(null);
+  const [pixCopyPaste, setPixCopyPaste] = useState<string | null>(null);
+  const [pixExpiresAt, setPixExpiresAt] = useState<string | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(30 * 60);
+  const [pixCopied, setPixCopied] = useState(false);
+  const [paymentPaid, setPaymentPaid] = useState(false);
+  const [retryingPix, setRetryingPix] = useState(false);
   const engagedStepsRef = useRef<Record<string, boolean>>({});
   const pageViewTrackedRef = useRef(false);
 
@@ -285,9 +297,22 @@ export function CriarLojaPage() {
         asaasPaymentUrl: checkoutRes.paymentUrl,
       });
 
-      setPaymentUrl(checkoutRes.paymentUrl!);
+      setPaymentUrl(checkoutRes.invoiceUrl || checkoutRes.paymentUrl!);
+      setPaymentId(checkoutRes.paymentId || null);
+      setPixQrCodeImage(checkoutRes.pixQrCodeImage || null);
+      setPixCopyPaste(checkoutRes.pixCopyPaste || null);
+      const expiresIso = checkoutRes.pixExpiresAt || new Date(Date.now() + 30 * 60 * 1000).toISOString();
+      setPixExpiresAt(expiresIso);
+      setRemainingSeconds(
+        Math.max(0, Math.floor((new Date(expiresIso).getTime() - Date.now()) / 1000))
+      );
+      setPaymentPaid(false);
       setSuccessStore(created);
-      toast.success('Sua loja foi criada com sucesso! Conclua o pagamento para ativar.');
+      toast.success(
+        checkoutRes.pixQrCodeImage && checkoutRes.pixCopyPaste
+          ? 'Loja reservada! Escaneie ou copie o Pix abaixo para ativar agora.'
+          : 'Sua loja foi criada com sucesso! Conclua o pagamento para ativar.'
+      );
     } catch (err) {
       console.error(err);
       toast.error('Não foi possível concluir o cadastro. Verifique os dados ou fale com o suporte.');
@@ -296,39 +321,160 @@ export function CriarLojaPage() {
     }
   };
 
+  // Cronômetro regressivo de 30 minutos para o Pix
+  useEffect(() => {
+    if (!successStore || !pixExpiresAt || paymentPaid) return;
+
+    const updateTimer = () => {
+      const diff = Math.max(0, Math.floor((new Date(pixExpiresAt).getTime() - Date.now()) / 1000));
+      setRemainingSeconds(diff);
+    };
+
+    updateTimer();
+    const interval = window.setInterval(updateTimer, 1000);
+    return () => window.clearInterval(interval);
+  }, [successStore, pixExpiresAt, paymentPaid]);
+
+  // Polling automático a cada 5s para detectar pagamento Pix aprovado
+  useEffect(() => {
+    if (!successStore || !paymentId || paymentPaid || remainingSeconds <= 0) return;
+
+    const poll = async () => {
+      const res = await checkAsaasPaymentStatus(paymentId);
+      if (res?.paid) {
+        setPaymentPaid(true);
+        toast.success('Pagamento Pix confirmado! Sua loja está liberada.');
+      }
+    };
+
+    const interval = window.setInterval(() => {
+      void poll();
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [successStore, paymentId, paymentPaid, remainingSeconds]);
+
+  const handleCopyPixCode = async () => {
+    if (!pixCopyPaste) return;
+    try {
+      await navigator.clipboard.writeText(pixCopyPaste);
+      setPixCopied(true);
+      toast.success('Código Pix copiado!');
+      window.setTimeout(() => setPixCopied(false), 3000);
+    } catch {
+      toast.error('Não foi possível copiar automaticamente. Selecione o código manualmente.');
+    }
+  };
+
+  const handleRegeneratePix = async () => {
+    if (!successStore) return;
+    setRetryingPix(true);
+    try {
+      const checkoutRes = await createAsaasCheckout({
+        loja_slug: successStore.slug,
+        nome: nome.trim() || successStore.nomeLoja,
+        email: successStore.ownerEmail || email.trim().toLowerCase(),
+        cpfCnpj: cpfCnpj.replace(/\D/g, ''),
+        whatsapp: whatsapp.replace(/\D/g, ''),
+        plano: successStore.plano,
+      });
+      if (checkoutRes?.success && !checkoutRes.simulated && isValidAsaasInvoiceUrl(checkoutRes.paymentUrl, successStore.slug)) {
+        setPaymentUrl(checkoutRes.invoiceUrl || checkoutRes.paymentUrl!);
+        setPaymentId(checkoutRes.paymentId || null);
+        setPixQrCodeImage(checkoutRes.pixQrCodeImage || null);
+        setPixCopyPaste(checkoutRes.pixCopyPaste || null);
+        const expiresIso = checkoutRes.pixExpiresAt || new Date(Date.now() + 30 * 60 * 1000).toISOString();
+        setPixExpiresAt(expiresIso);
+        setRemainingSeconds(30 * 60);
+        toast.success('Nova cobrança Pix gerada!');
+      } else {
+        toast.error(checkoutRes?.error || 'Não foi possível gerar uma nova cobrança.');
+      }
+    } catch {
+      toast.error('Erro ao conectar com o gateway Asaas.');
+    } finally {
+      setRetryingPix(false);
+    }
+  };
+
+  const formatCountdown = (totalSeconds: number) => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
   const currentPlan = PLAN_OPTIONS.find((p) => p.id === plano) || PLAN_OPTIONS[0];
 
   // =========================================================================
-  // TELA DE CONFIRMAÇÃO PÓS-CADASTRO
+  // TELA DE CONFIRMAÇÃO / CHECKOUT PIX TRANSPARENTE
   // =========================================================================
   if (successStore) {
+    const hasTransparentPix = Boolean(pixQrCodeImage && pixCopyPaste);
+    const isExpired = hasTransparentPix && remainingSeconds <= 0 && !paymentPaid;
+
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col justify-center items-center px-4 py-12">
-        <div className="w-full max-w-lg rounded-3xl border border-zinc-800 bg-zinc-900 p-6 sm:p-8 shadow-2xl text-center">
-          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-            <CheckCircle2 className="h-8 w-8" />
+      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col justify-center items-center px-4 py-10">
+        <div className="w-full max-w-lg rounded-3xl border border-zinc-800 bg-zinc-900 p-5 sm:p-8 shadow-2xl text-center">
+          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+            {paymentPaid ? (
+              <CheckCircle2 className="h-7 w-7" />
+            ) : hasTransparentPix ? (
+              <QrCode className="h-7 w-7" />
+            ) : (
+              <CheckCircle2 className="h-7 w-7" />
+            )}
           </div>
 
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-yellow-400/10 border border-yellow-400/30 px-3 py-1 text-xs font-bold text-yellow-400 mb-2">
-            <Clock className="h-3.5 w-3.5" /> Aguardando Confirmação
-          </span>
+          {paymentPaid ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-3 py-1 text-xs font-bold text-emerald-400 mb-2">
+              <Check className="h-3.5 w-3.5" /> Pagamento Pix Confirmado!
+            </span>
+          ) : hasTransparentPix ? (
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold mb-2',
+                isExpired
+                  ? 'bg-red-500/15 border-red-500/30 text-red-400'
+                  : 'bg-yellow-400/10 border-yellow-400/30 text-yellow-400'
+              )}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              {isExpired ? 'Tempo expirado (00:00)' : `Expira em ${formatCountdown(remainingSeconds)}`}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-yellow-400/10 border border-yellow-400/30 px-3 py-1 text-xs font-bold text-yellow-400 mb-2">
+              <Clock className="h-3.5 w-3.5" /> Aguardando Confirmação
+            </span>
+          )}
 
           <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-            Solicitação de Abertura Recebida!
+            {paymentPaid
+              ? 'Loja Ativada com Sucesso!'
+              : hasTransparentPix
+                ? 'Pague com Pix para Ativar Agora'
+                : 'Solicitação de Abertura Recebida!'}
           </h1>
 
-          <p className="mt-2 text-xs sm:text-sm text-zinc-300 leading-relaxed max-w-md mx-auto">
-            Sua loja <strong className="text-white">"{successStore.nomeLoja}"</strong> foi registrada com sucesso. Conclua o pagamento para ativar sua vitrine imediatamente.
+          <p className="mt-1.5 text-xs sm:text-sm text-zinc-300 leading-relaxed max-w-md mx-auto">
+            {paymentPaid ? (
+              <>
+                O pagamento da loja <strong className="text-white">"{successStore.nomeLoja}"</strong> foi aprovado. Acesse seu painel para começar a publicar ofertas.
+              </>
+            ) : (
+              <>
+                Loja <strong className="text-white">"{successStore.nomeLoja}"</strong> · Valor:{' '}
+                <strong className="text-yellow-400">{PLANO_PRICES[successStore.plano]?.price || 'R$ 67,00'}</strong>
+              </>
+            )}
           </p>
 
-          <div className="mt-6 rounded-2xl border border-zinc-800 bg-zinc-950 p-4 text-left space-y-2.5 text-xs">
+          <div className="mt-5 rounded-2xl border border-zinc-800 bg-zinc-950 p-4 text-left space-y-2 text-xs">
             <div className="flex justify-between border-b border-zinc-800/80 pb-2">
               <span className="text-zinc-400">Plano Escolhido:</span>
               <span className="font-bold text-white capitalize">{successStore.plano} ({PLANO_PRICES[successStore.plano]?.price})</span>
             </div>
             <div className="flex justify-between border-b border-zinc-800/80 pb-2">
               <span className="text-zinc-400">E-mail de Acesso:</span>
-              <span className="font-mono text-zinc-200">{successStore.ownerEmail}</span>
+              <span className="font-mono text-zinc-200 truncate max-w-[60%]">{successStore.ownerEmail}</span>
             </div>
             <div className="flex justify-between items-start gap-2">
               <span className="text-zinc-400 shrink-0">Endereço da Vitrine:</span>
@@ -336,18 +482,78 @@ export function CriarLojaPage() {
             </div>
           </div>
 
-          <div className="mt-6 space-y-3">
-            {paymentUrl && (
+          <div className="mt-5 space-y-3">
+            {paymentPaid ? (
               <a
-                href={paymentUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-yellow-400 hover:bg-yellow-300 py-4 text-sm sm:text-base font-black text-zinc-950 shadow-lg shadow-yellow-400/20 transition active:scale-[0.98]"
+                href="/admin"
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 hover:bg-emerald-400 py-4 text-sm sm:text-base font-black text-slate-950 shadow-lg shadow-emerald-500/20 transition active:scale-[0.98]"
               >
-                <CreditCard className="h-5 w-5" />
-                <span>Pagar Assinatura Agora (PIX / Cartão)</span>
+                <span>Acessar Painel da Minha Loja</span>
                 <ExternalLink className="h-4 w-4" />
               </a>
+            ) : hasTransparentPix ? (
+              isExpired ? (
+                <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 space-y-3">
+                  <p className="text-xs text-red-200 leading-relaxed">
+                    O tempo de reserva de 30 minutos expirou. Gere uma nova cobrança Pix ou abra a fatura no Asaas.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={retryingPix}
+                    onClick={() => void handleRegeneratePix()}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 py-3.5 text-sm font-black text-zinc-950 transition cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={cn('h-4 w-4', retryingPix && 'animate-spin')} />
+                    <span>{retryingPix ? 'Gerando novo Pix...' : 'Gerar Nova Cobrança Pix'}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="mx-auto w-fit rounded-2xl border-2 border-zinc-200 bg-white p-3 shadow-md">
+                    <img
+                      src={`data:image/png;base64,${pixQrCodeImage}`}
+                      alt="QR Code Pix para pagamento"
+                      className="h-48 w-48 sm:h-52 sm:w-52 object-contain"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyPixCode()}
+                    className={cn(
+                      'flex w-full min-h-[48px] items-center justify-center gap-2 rounded-2xl py-3.5 px-4 text-sm sm:text-base font-black shadow-lg transition active:scale-[0.98] cursor-pointer',
+                      pixCopied
+                        ? 'bg-emerald-500 text-slate-950 shadow-emerald-500/20'
+                        : 'bg-yellow-400 hover:bg-yellow-300 text-zinc-950 shadow-yellow-400/20'
+                    )}
+                  >
+                    {pixCopied ? <Check className="h-5 w-5" /> : <Copy className="h-5 w-5" />}
+                    <span>{pixCopied ? 'Código Copiado!' : 'Copiar Código Pix'}</span>
+                  </button>
+
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-[11px] font-mono text-zinc-400 truncate">
+                    {pixCopyPaste}
+                  </div>
+
+                  <div className="flex items-center justify-center gap-2 text-[11px] text-emerald-400 font-semibold">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Aguardando confirmação automática do pagamento...</span>
+                  </div>
+                </div>
+              )
+            ) : (
+              paymentUrl && (
+                <a
+                  href={paymentUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-yellow-400 hover:bg-yellow-300 py-4 text-sm sm:text-base font-black text-zinc-950 shadow-lg shadow-yellow-400/20 transition active:scale-[0.98]"
+                >
+                  <CreditCard className="h-5 w-5" />
+                  <span>Pagar Assinatura Agora (PIX / Cartão)</span>
+                  <ExternalLink className="h-4 w-4" />
+                </a>
+              )
             )}
 
             <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 text-xs text-zinc-400 leading-relaxed text-left flex items-start gap-2">
@@ -356,6 +562,20 @@ export function CriarLojaPage() {
                 <strong>Ativação Rápida:</strong> Assim que seu pagamento for confirmado, sua loja será ativada automaticamente e você poderá entrar no painel com seu e-mail e senha.
               </span>
             </div>
+
+            {paymentUrl && hasTransparentPix && !paymentPaid && (
+              <div className="pt-1">
+                <a
+                  href={paymentUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-yellow-400 underline transition"
+                >
+                  <span>Abrir fatura completa no Asaas</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            )}
 
             <div className="flex flex-col sm:flex-row gap-2 pt-2">
               <a

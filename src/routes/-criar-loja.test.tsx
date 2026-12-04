@@ -9,6 +9,7 @@ vi.mock('@/services/tenantService', () => ({
   createStore: vi.fn(),
   checkSlugAvailable: vi.fn().mockResolvedValue(true),
   createAsaasCheckout: vi.fn(),
+  checkAsaasPaymentStatus: vi.fn().mockResolvedValue({ success: true, status: 'PENDING', paid: false }),
 }));
 
 vi.mock('sonner', () => ({
@@ -254,5 +255,76 @@ describe('CriarLojaPage (/criar-loja)', () => {
 
     expect(tenantService.createStore).not.toHaveBeenCalled();
     expect(screen.queryByText('Solicitação de Abertura Recebida!')).not.toBeInTheDocument();
+  });
+
+  it('renders Transparent Pix Checkout with QR Code, countdown timer, copy button, and invoiceUrl fallback', async () => {
+    const mockStore = {
+      id: 'store-pix-1',
+      slug: 'loja-pix-teste',
+      nomeLoja: 'Loja Pix Teste',
+      plano: 'start' as const,
+      statusAssinatura: 'pendente' as const,
+      ownerEmail: 'pix@gmail.com',
+      corPrimaria: '#0F172A',
+      corDestaque: '#FFE600',
+    };
+
+    Object.assign(navigator, {
+      clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+
+    vi.mocked(tenantService.createStore).mockResolvedValueOnce(mockStore);
+    vi.mocked(tenantService.createAsaasCheckout).mockResolvedValueOnce({
+      success: true,
+      paymentUrl: 'https://www.asaas.com/i/real123456',
+      invoiceUrl: 'https://www.asaas.com/i/real123456',
+      paymentId: 'pay_real123',
+      pixQrCodeImage: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ',
+      pixCopyPaste: '00020126580014br.gov.bcb.pix0136clarice-test-pix-payload',
+      pixExpiresAt: new Date(Date.now() + 29 * 60 * 1000).toISOString(),
+    });
+
+    render(<CriarLojaPage />);
+
+    fireEvent.change(screen.getByPlaceholderText('Como você quer ser chamada(o)'), {
+      target: { value: 'Ana Pix' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('(11) 99999-9999'), {
+      target: { value: '11988887777' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('seuemail@exemplo.com.br'), {
+      target: { value: 'pix@gmail.com' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Mínimo de 8 caracteres'), {
+      target: { value: 'senhaForte123' },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Ex: Achadinhos da Carol/i), {
+      target: { value: 'Loja Pix Teste' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('000.000.000-00 ou CNPJ'), {
+      target: { value: '12345678909' },
+    });
+
+    const form = document.getElementById('criar-loja-form') as HTMLFormElement;
+    fireEvent.submit(form);
+
+    await waitFor(() => {
+      expect(screen.getByText('Pague com Pix para Ativar Agora')).toBeInTheDocument();
+      expect(screen.getByAltText('QR Code Pix para pagamento')).toBeInTheDocument();
+      expect(screen.getByText(/Expira em \d{2}:\d{2}/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Copiar Código Pix/i })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /Abrir fatura completa no Asaas/i })).toHaveAttribute(
+        'href',
+        'https://www.asaas.com/i/real123456'
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Copiar Código Pix/i }));
+    await waitFor(() => {
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        '00020126580014br.gov.bcb.pix0136clarice-test-pix-payload'
+      );
+      expect(screen.getByText('Código Copiado!')).toBeInTheDocument();
+    });
   });
 });

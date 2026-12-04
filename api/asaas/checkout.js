@@ -104,17 +104,22 @@ export default async function handler(req, res) {
       customerId = createCustData.id;
     }
 
-    // 2. Criar Assinatura Recorrente Mensal no Asaas
-    // Próximo vencimento: amanhã ou imediato
-    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    // 2. Criar Assinatura Recorrente Mensal no Asaas com vencimento imediato (D+0 America/Sao_Paulo)
+    const todaySaoPaulo = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+
     const subRes = await fetch(`${asaasApiUrl}/subscriptions`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         customer: customerId,
-        billingType: 'UNDEFINED', // Permite que o cliente escolha PIX ou Cartão no checkout
+        billingType: 'UNDEFINED', // Permite PIX QR Code transparente ou Cartão no checkout
         value: planValue,
-        nextDueDate: tomorrow,
+        nextDueDate: todaySaoPaulo,
         cycle: 'MONTHLY',
         description: `Clarice Achadinhos SaaS • Plano ${plano.toUpperCase()} (${loja_slug})`,
       }),
@@ -127,16 +132,19 @@ export default async function handler(req, res) {
 
     const subscriptionId = subData.id;
 
-    // 3. Buscar link real da primeira fatura (invoiceUrl / bankSlipUrl)
+    // 3. Buscar primeira cobrança (paymentId + invoiceUrl / bankSlipUrl)
+    let paymentId = '';
     let paymentUrl = subData.invoiceUrl || '';
-    for (let attempt = 0; attempt < 2 && !paymentUrl; attempt++) {
+    for (let attempt = 0; attempt < 3 && (!paymentUrl || !paymentId); attempt++) {
       if (attempt > 0) {
         await new Promise((r) => setTimeout(r, 700));
       }
       const paymentsRes = await fetch(`${asaasApiUrl}/subscriptions/${subscriptionId}/payments`, { headers });
       const paymentsData = await paymentsRes.json();
       if (paymentsData.data && paymentsData.data.length > 0) {
-        paymentUrl = paymentsData.data[0].invoiceUrl || paymentsData.data[0].bankSlipUrl || '';
+        const firstPayment = paymentsData.data[0];
+        paymentId = firstPayment.id || paymentId;
+        paymentUrl = firstPayment.invoiceUrl || firstPayment.bankSlipUrl || paymentUrl;
       }
     }
 
@@ -144,6 +152,27 @@ export default async function handler(req, res) {
       throw new Error(
         `Assinatura ${subscriptionId} criada no Asaas, mas nenhuma fatura com invoiceUrl/bankSlipUrl foi retornada.`
       );
+    }
+
+    // 3b. Buscar QR Code Pix transparente (se falhar, mantém pixQrCodeImage/pixCopyPaste null e segue com invoiceUrl)
+    let pixQrCodeImage = null;
+    let pixCopyPaste = null;
+    const pixExpiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+    if (paymentId) {
+      try {
+        const pixRes = await fetch(`${asaasApiUrl}/payments/${encodeURIComponent(paymentId)}/pixQrCode`, {
+          headers,
+          signal: AbortSignal.timeout(5000),
+        });
+        if (pixRes.ok) {
+          const pixData = await pixRes.json();
+          pixQrCodeImage = pixData?.encodedImage || null;
+          pixCopyPaste = pixData?.payload || null;
+        }
+      } catch (pixErr) {
+        console.warn('[Asaas Checkout] Aviso ao buscar pixQrCode (seguindo com invoiceUrl):', pixErr.message);
+      }
     }
 
     // 4. Salvar dados na tabela lojas_afiliados
@@ -170,8 +199,13 @@ export default async function handler(req, res) {
     const successResponse = {
       success: true,
       paymentUrl,
+      invoiceUrl: paymentUrl,
       subscriptionId,
       customerId,
+      paymentId: paymentId || null,
+      pixQrCodeImage,
+      pixCopyPaste,
+      pixExpiresAt,
     };
 
     if (isFetch) {
