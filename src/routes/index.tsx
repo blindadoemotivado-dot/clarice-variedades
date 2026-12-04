@@ -1077,7 +1077,9 @@ export function Storefront() {
           <h4 className="text-xs sm:text-sm font-black text-foreground">Quer faturar com sua própria vitrine?</h4>
           <p className="mt-1 text-[11px] text-muted-foreground">Divulgue produtos do ML e Shopee com sua marca.</p>
           <a
-            href="/criar-loja"
+            href="https://clariceachadinhos.lovable.app/"
+            target="_blank"
+            rel="noopener noreferrer"
             className="mt-3 inline-flex items-center justify-center gap-1.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-black text-xs py-2 px-3 shadow-sm transition active:scale-[0.98]"
           >
             <span>Crie sua vitrine de achadinhos</span>
