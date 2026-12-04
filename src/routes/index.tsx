@@ -104,10 +104,15 @@ export const Route = createFileRoute('/')({
       ? 'https://clariceachadinhos.vercel.app'
       : `https://clariceachadinhos.vercel.app/?loja=${encodeURIComponent(slug)}`;
 
+    const manifestHref = isClarice
+      ? '/manifest.json'
+      : `/api/manifest?loja=${encodeURIComponent(slug)}`;
+
     return {
       meta: [
         { title },
         { name: 'description', content: description },
+        { name: 'apple-mobile-web-app-title', content: isClarice ? 'Achadinhos' : storeName },
         { property: 'og:title', content: title },
         { property: 'og:description', content: description },
         { property: 'og:type', content: 'website' },
@@ -123,6 +128,7 @@ export const Route = createFileRoute('/')({
       ],
       links: [
         { rel: 'canonical', href: currentUrl },
+        { rel: 'manifest', href: manifestHref },
       ],
     };
   },
@@ -281,13 +287,42 @@ export function Storefront() {
     }
   }, [searchSlug, savedMerchantSlug, navigate]);
 
-  // Sincroniza o título do documento com a loja parceira ativa
+  // Sincroniza o título, manifesto PWA dinâmico e título iOS com a loja ativa (sem duplicar <link rel="manifest">)
   useEffect(() => {
     if (typeof document !== 'undefined') {
-      if (store.slug !== 'clarice') {
+      const isPartner = store.slug && store.slug !== 'clarice';
+      if (isPartner) {
         document.title = `${store.nomeLoja || 'Minha Vitrine'} — Ofertas & Achadinhos`;
       } else {
         document.title = 'Clarice Achadinhos — Curadoria de Ofertas no Mercado Livre';
+      }
+
+      const desiredManifestHref = isPartner
+        ? `/api/manifest?loja=${encodeURIComponent(store.slug)}`
+        : '/manifest.json';
+
+      const manifestLinks = Array.from(
+        document.head.querySelectorAll('link[rel="manifest"]')
+      ) as HTMLLinkElement[];
+
+      if (manifestLinks.length === 0) {
+        const link = document.createElement('link');
+        link.rel = 'manifest';
+        link.href = desiredManifestHref;
+        document.head.appendChild(link);
+      } else {
+        manifestLinks[0].setAttribute('href', desiredManifestHref);
+        for (let i = 1; i < manifestLinks.length; i++) {
+          manifestLinks[i].remove();
+        }
+      }
+
+      const appleTitleMeta = document.head.querySelector('meta[name="apple-mobile-web-app-title"]');
+      if (appleTitleMeta) {
+        appleTitleMeta.setAttribute(
+          'content',
+          isPartner ? store.nomeLoja || store.slug : 'Achadinhos'
+        );
       }
     }
   }, [store.slug, store.nomeLoja]);
