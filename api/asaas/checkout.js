@@ -121,6 +121,7 @@ export default async function handler(req, res) {
         value: planValue,
         nextDueDate: todaySaoPaulo,
         cycle: 'MONTHLY',
+        externalReference: `clarice:${loja_slug}`,
         description: `Clarice Achadinhos SaaS • Plano ${plano.toUpperCase()} (${loja_slug})`,
       }),
     });

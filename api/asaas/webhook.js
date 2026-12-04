@@ -65,6 +65,18 @@ export default async function handler(req, res) {
 
   const subscriptionId = payment.subscription;
   const customerId = payment.customer;
+  const rawExternalRef = payment.externalReference || body.subscription?.externalReference || '';
+  const cleanExternalRef = String(rawExternalRef).replace(/^clarice:/, '').trim();
+
+  const applyStoreFilter = (query) => {
+    if (subscriptionId) return query.eq('asaas_subscription_id', subscriptionId);
+    if (customerId) return query.eq('asaas_customer_id', customerId);
+    if (cleanExternalRef) {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanExternalRef);
+      return isUuid ? query.eq('id', cleanExternalRef) : query.eq('slug', cleanExternalRef);
+    }
+    return null;
+  };
 
   const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || 'https://tuxvpzeciwxgxhmcrprt.supabase.co';
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -81,35 +93,31 @@ export default async function handler(req, res) {
     if (event === 'PAYMENT_CONFIRMED' || event === 'PAYMENT_RECEIVED') {
       const nextDue = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
-      let query = supabase.from('lojas_afiliados').update({
-        status_assinatura: 'ativo',
-        vencimento_em: nextDue,
-      });
+      const query = applyStoreFilter(
+        supabase.from('lojas_afiliados').update({
+          status_assinatura: 'ativo',
+          vencimento_em: nextDue,
+        })
+      );
 
-      if (subscriptionId) {
-        query = query.eq('asaas_subscription_id', subscriptionId);
-      } else if (customerId) {
-        query = query.eq('asaas_customer_id', customerId);
+      if (query) {
+        const { data, error } = await query.select('slug, status_assinatura, vencimento_em');
+        console.log('[Asaas Webhook] Loja ativada com sucesso:', data || error?.message);
       }
-
-      const { data, error } = await query.select('slug, status_assinatura, vencimento_em');
-      console.log('[Asaas Webhook] Loja ativada com sucesso:', data || error?.message);
     }
 
     // 2. Pagamento Vencido ou Assinatura Cancelada: Marca como Inadimplente
     if (event === 'PAYMENT_OVERDUE' || event === 'SUBSCRIPTION_DELETED') {
-      let query = supabase.from('lojas_afiliados').update({
-        status_assinatura: 'inadimplente',
-      });
+      const query = applyStoreFilter(
+        supabase.from('lojas_afiliados').update({
+          status_assinatura: 'inadimplente',
+        })
+      );
 
-      if (subscriptionId) {
-        query = query.eq('asaas_subscription_id', subscriptionId);
-      } else if (customerId) {
-        query = query.eq('asaas_customer_id', customerId);
+      if (query) {
+        const { data, error } = await query.select('slug, status_assinatura');
+        console.log('[Asaas Webhook] Loja marcada como inadimplente:', data || error?.message);
       }
-
-      const { data, error } = await query.select('slug, status_assinatura');
-      console.log('[Asaas Webhook] Loja marcada como inadimplente:', data || error?.message);
     }
   } catch (err) {
     console.error('[Asaas Webhook] Erro ao processar:', err);

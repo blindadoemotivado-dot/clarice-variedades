@@ -57,7 +57,8 @@ describe('Asaas Transparent Pix Endpoints', () => {
   });
 
   it('checkout returns pixQrCodeImage, pixCopyPaste, and pixExpiresAt when Asaas returns pixQrCode', async () => {
-    vi.spyOn(globalThis, 'fetch')
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ data: [{ id: 'cus_999' }] }), { status: 200 })
       )
@@ -102,6 +103,9 @@ describe('Asaas Transparent Pix Endpoints', () => {
     expect(json.pixQrCodeImage).toBe('base64pngdata');
     expect(json.pixCopyPaste).toBe('00020101021226830014br.gov.bcb.pix');
     expect(typeof json.pixExpiresAt).toBe('string');
+
+    const subCallBody = JSON.parse(String(fetchSpy.mock.calls[1][1]?.body || '{}'));
+    expect(subCallBody.externalReference).toBe('clarice:loja-teste');
   });
 
   it('checkout falls back gracefully to invoiceUrl when pixQrCode fails', async () => {
