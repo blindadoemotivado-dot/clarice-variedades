@@ -12,7 +12,7 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
-import { InstallAppPrompt } from "../components/pwa/InstallAppPrompt";
+import { InstallAppPrompt, type BeforeInstallPromptEvent } from "../components/pwa/InstallAppPrompt";
 import { SplashScreen } from "../components/store/SplashScreen";
 
 function NotFoundComponent() {
@@ -153,24 +153,36 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
   useEffect(() => {
-    if (typeof document !== "undefined" && !document.querySelector('link[rel="manifest"]')) {
-      const link = document.createElement("link");
-      link.rel = "manifest";
-      link.href = "/manifest.json";
-      document.head.appendChild(link);
-    }
+    if (typeof window !== "undefined") {
+      const capturePrompt = (e: Event) => {
+        e.preventDefault();
+        window.__clarice_deferred_pwa_prompt = e as BeforeInstallPromptEvent;
+      };
+      window.addEventListener("beforeinstallprompt", capturePrompt);
 
-    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      window.addEventListener("load", () => {
-        navigator.serviceWorker
-          .register("/sw.js")
-          .then((reg) => {
-            console.log("[Clarice PWA] Service Worker registrado:", reg.scope);
-          })
-          .catch((err) => {
-            console.warn("[Clarice PWA] Falha ao registrar Service Worker:", err);
-          });
-      });
+      if (typeof document !== "undefined" && !document.querySelector('link[rel="manifest"]')) {
+        const link = document.createElement("link");
+        link.rel = "manifest";
+        link.href = "/manifest.json";
+        document.head.appendChild(link);
+      }
+
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", () => {
+          navigator.serviceWorker
+            .register("/sw.js")
+            .then((reg) => {
+              console.log("[Clarice PWA] Service Worker registrado:", reg.scope);
+            })
+            .catch((err) => {
+              console.warn("[Clarice PWA] Falha ao registrar Service Worker:", err);
+            });
+        });
+      }
+
+      return () => {
+        window.removeEventListener("beforeinstallprompt", capturePrompt);
+      };
     }
   }, []);
 

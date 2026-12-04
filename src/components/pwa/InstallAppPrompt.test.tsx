@@ -65,5 +65,54 @@ describe('PWA Install Components', () => {
       expect(saved).toBeTruthy();
       expect(Number(saved)).toBeGreaterThan(0);
     });
+
+    it('opens 2-step Android/iOS instructions on /admin when clicking InstallHeaderButton without deferredPrompt', () => {
+      window.history.pushState({}, '', '/admin');
+      render(
+        <>
+          <InstallHeaderButton />
+          <InstallAppPrompt />
+        </>
+      );
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /Instalar Aplicativo Oficial/i }));
+
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.getByText(/Android Chrome:/i)).toBeInTheDocument();
+      expect(screen.getByText(/iOS Safari:/i)).toBeInTheDocument();
+      window.history.pushState({}, '', '/');
+    });
+
+    it('captures beforeinstallprompt on /admin and calls prompt() on InstallHeaderButton click', async () => {
+      window.history.pushState({}, '', '/admin');
+      const promptMock = vi.fn().mockResolvedValue(undefined);
+      const fakeEvent = Object.assign(new Event('beforeinstallprompt'), {
+        prompt: promptMock,
+        userChoice: Promise.resolve({ outcome: 'accepted' as const, platform: 'web' }),
+      });
+
+      render(
+        <>
+          <InstallHeaderButton />
+          <InstallAppPrompt />
+        </>
+      );
+
+      act(() => {
+        window.dispatchEvent(fakeEvent);
+      });
+
+      // Não deve abrir banner automático no /admin, apenas armazenar o prompt
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Instalar Aplicativo Oficial/i }));
+      });
+
+      expect(promptMock).toHaveBeenCalledTimes(1);
+      window.history.pushState({}, '', '/');
+    });
   });
 });

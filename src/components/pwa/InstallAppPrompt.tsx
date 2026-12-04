@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { Download, Share, X, PlusSquare, Check } from 'lucide-react';
+import { Download, Share, X, PlusSquare, Check, MoreVertical } from 'lucide-react';
+import { toast } from 'sonner';
 
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -51,7 +52,7 @@ export function useIsStandalone() {
 export function InstallHeaderButton({ className = '' }: { className?: string }) {
   const isStandalone = useIsStandalone();
 
-  const handleInstallClick = () => {
+  const handleInstallClick = async () => {
     try {
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         navigator.vibrate?.(15);
@@ -60,18 +61,25 @@ export function InstallHeaderButton({ className = '' }: { className?: string }) 
 
     if (typeof window === 'undefined') return;
 
-    if (window.__clarice_deferred_pwa_prompt) {
-      window.__clarice_deferred_pwa_prompt.prompt().then(() => {
-        window.__clarice_deferred_pwa_prompt?.userChoice.then((choice) => {
-          if (choice.outcome === 'accepted') {
-            window.__clarice_deferred_pwa_prompt = null;
-          }
-        });
-      });
+    if (checkIsStandalone()) {
+      toast.info('O aplicativo já está instalado e aberto neste aparelho!');
       return;
     }
 
-    // Dispara evento para abrir o modal de instruções / guia de instalação
+    if (window.__clarice_deferred_pwa_prompt) {
+      try {
+        await window.__clarice_deferred_pwa_prompt.prompt();
+        const choice = await window.__clarice_deferred_pwa_prompt.userChoice;
+        if (choice.outcome === 'accepted') {
+          window.__clarice_deferred_pwa_prompt = null;
+        }
+        return;
+      } catch {
+        // Segue para fallback de instruções manuais
+      }
+    }
+
+    // Dispara evento para abrir o modal de instruções / guia de instalação (funciona em todas as rotas, inclusive /admin)
     window.dispatchEvent(new CustomEvent('clarice:open-install-prompt'));
   };
 
@@ -101,6 +109,7 @@ export function InstallAppPrompt() {
   const [isIos, setIsIos] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
   const [isVisible, setIsVisible] = useState(false);
+  const [openedManually, setOpenedManually] = useState(false);
   const [installedSuccess, setInstalledSuccess] = useState(false);
 
   // Detecção de loja ativa (Multi-Tenant)
@@ -131,13 +140,8 @@ export function InstallAppPrompt() {
   useEffect(() => {
     const standaloneMode = checkIsStandalone();
     setIsStandalone(standaloneMode);
-    if (standaloneMode) return;
 
-    // Se estiver na rota administrativa (/admin), oculta automaticamente
-    if (window.location.pathname.startsWith('/admin')) {
-      return;
-    }
-
+    const isAdminRoute = window.location.pathname.startsWith('/admin');
     const iosDevice = checkIsIos();
     setIsIos(iosDevice);
 
@@ -145,39 +149,44 @@ export function InstallAppPrompt() {
     const lastDismissed = localStorage.getItem(DISMISS_KEY);
     const hasCooldown = lastDismissed && Date.now() - parseInt(lastDismissed, 10) < COOLDOWN_MS;
 
-    // Captura o evento nativo do Android / Chrome / Edge
+    // Captura o evento nativo do Android / Chrome / Edge globalmente (inclusive no /admin)
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
       const promptEvent = e as BeforeInstallPromptEvent;
       setDeferredPrompt(promptEvent);
       window.__clarice_deferred_pwa_prompt = promptEvent;
 
-      if (!hasCooldown) {
+      if (!standaloneMode && !isAdminRoute && !hasCooldown) {
         setIsVisible(true);
       }
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
 
-    // Se já tinha capturado anteriormente antes de montar o componente
-    if (window.__clarice_deferred_pwa_prompt) {
-      setDeferredPrompt(window.__clarice_deferred_pwa_prompt);
-      if (!hasCooldown) {
-        setIsVisible(true);
+    let iosTimer: number | undefined;
+    if (!standaloneMode && !isAdminRoute) {
+      if (window.__clarice_deferred_pwa_prompt) {
+        setDeferredPrompt(window.__clarice_deferred_pwa_prompt);
+        if (!hasCooldown) {
+          setIsVisible(true);
+        }
+      } else if (iosDevice && !hasCooldown) {
+        iosTimer = window.setTimeout(() => {
+          setIsVisible(true);
+        }, 3000);
       }
-    } else if (iosDevice && !hasCooldown) {
-      // No iOS, se não estiver em cooldown, exibe suavemente após 3 segundos
-      const timer = window.setTimeout(() => {
-        setIsVisible(true);
-      }, 3000);
-      return () => {
-        window.clearTimeout(timer);
-        window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
-      };
     }
 
-    // Ouvinte para abertura manual (ex.: via botão "Instalar App" no header)
+    // Ouvinte para abertura manual (ex.: via botão "Instalar App" / "Baixar App" no /admin ou header)
     const handleManualOpen = () => {
+      if (checkIsStandalone()) {
+        toast.info('O aplicativo já está instalado e aberto neste aparelho!');
+        return;
+      }
+      if (window.__clarice_deferred_pwa_prompt) {
+        setDeferredPrompt(window.__clarice_deferred_pwa_prompt);
+      }
+      setOpenedManually(true);
       setIsVisible(true);
     };
 
@@ -190,12 +199,14 @@ export function InstallAppPrompt() {
       window.__clarice_deferred_pwa_prompt = null;
       window.setTimeout(() => {
         setIsVisible(false);
+        setOpenedManually(false);
       }, 2500);
     };
 
     window.addEventListener('appinstalled', handleAppInstalled);
 
     return () => {
+      if (iosTimer) window.clearTimeout(iosTimer);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
       window.removeEventListener('clarice:open-install-prompt', handleManualOpen);
       window.removeEventListener('appinstalled', handleAppInstalled);
@@ -204,6 +215,7 @@ export function InstallAppPrompt() {
 
   const handleDismiss = useCallback(() => {
     setIsVisible(false);
+    setOpenedManually(false);
     if (typeof window !== 'undefined') {
       localStorage.setItem(DISMISS_KEY, Date.now().toString());
     }
@@ -241,7 +253,7 @@ export function InstallAppPrompt() {
 
   const isHiddenRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
 
-  if (isStandalone || isHiddenRoute || !isVisible) {
+  if (isStandalone || (isHiddenRoute && !openedManually) || !isVisible) {
     return null;
   }
 
@@ -361,11 +373,28 @@ export function InstallAppPrompt() {
               </div>
             ) : (
               <div className="space-y-2.5 pt-2 border-t border-white/10">
-                <p className="text-[11px] text-slate-300">
-                  No menu do navegador (<strong>⋮</strong> ou ícone de instalar na barra), toque em{' '}
-                  <strong className="text-yellow-400">Instalar aplicativo</strong> ou{' '}
-                  <strong>Adicionar à tela inicial</strong>.
-                </p>
+                <div className="rounded-xl bg-white/5 p-2.5 text-[11px] text-slate-300 space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-yellow-400/20 font-bold text-yellow-400 text-[10px]">
+                      1
+                    </span>
+                    <span>
+                      <strong>Android Chrome:</strong> Menu{' '}
+                      <MoreVertical className="inline h-3.5 w-3.5 text-yellow-400 -mt-0.5" /> &gt;{' '}
+                      <strong>Instalar app / Adicionar à tela inicial</strong>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-500/20 font-bold text-blue-400 text-[10px]">
+                      2
+                    </span>
+                    <span>
+                      <strong>iOS Safari:</strong> Compartilhar{' '}
+                      <Share className="inline h-3.5 w-3.5 text-blue-400 -mt-0.5" /> &gt;{' '}
+                      <strong>Adicionar à Tela de Início</strong>
+                    </span>
+                  </div>
+                </div>
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
