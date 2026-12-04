@@ -477,7 +477,9 @@ export function Storefront() {
           </p>
           <div className="mt-6 flex flex-col gap-2.5">
             <a
-              href="/criar-loja"
+              href="https://clariceachadinhos.lovable.app/"
+              target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex w-full items-center justify-center rounded-xl bg-yellow-400 px-4 py-3 text-sm font-black text-slate-950 hover:bg-yellow-300 transition"
             >
               Criar minha loja

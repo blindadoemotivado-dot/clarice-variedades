@@ -48,7 +48,9 @@ describe('AdminRoutePage (/admin)', () => {
     fireEvent.click(lojistaBtn);
 
     expect(screen.getByPlaceholderText('seuemail@exemplo.com.br')).toBeInTheDocument();
-    expect(screen.getByText(/Ainda não tem uma loja\? Criar minha loja/i)).toBeInTheDocument();
+    const criarLojaLink = screen.getByRole('link', { name: /Ainda não tem uma loja\? Criar minha loja/i });
+    expect(criarLojaLink).toBeInTheDocument();
+    expect(criarLojaLink).toHaveAttribute('href', 'https://clariceachadinhos.lovable.app/');
   });
 
   it('sobrevive e renderiza com segurança mesmo com dados corrompidos no localStorage ou sessionStorage', () => {

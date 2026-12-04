@@ -1688,7 +1688,9 @@ export function AdminRoutePage() {
 
               <div className="pt-2 text-center">
                 <a
-                  href="/criar-loja"
+                  href="https://clariceachadinhos.lovable.app/"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-xs font-bold text-[#FFE600] hover:underline transition"
                 >
                   <Sparkles className="h-3.5 w-3.5" /> Ainda não tem uma loja? Criar minha loja
